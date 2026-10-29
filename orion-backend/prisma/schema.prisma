@@ -1,0 +1,641 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// Users / Auth
+// ─────────────────────────────────────────────
+
+enum UserStatus {
+  active
+  suspended
+  deleted
+}
+
+model User {
+  id           String     @id @default(uuid())
+  email        String     @unique
+  passwordHash String
+  name         String
+  timezone     String     @default("UTC")
+  locale       String     @default("es")
+  avatar       String?
+  status       UserStatus @default(active)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  lastLoginAt  DateTime?
+
+  sessions          Session[]
+  externalAccounts  ExternalAccount[]
+  conversations     Conversation[]
+  messages          Message[]
+  tasks             Task[]
+  projects          Project[]
+  habits            Habit[]
+  goals             Goal[]
+  reminders         Reminder[]
+  calendars         Calendar[]
+  availabilityRules AvailabilityRule[]
+  preferences       UserPreference[]
+  inboundMessages   InboundMessage[]
+  outboundMessages  OutboundMessage[]
+  projectMembers    ProjectMember[]
+  passwordResets    PasswordResetToken[]
+  assistantPendingOperations AssistantPendingOperation[]
+  financeAccounts   FinanceAccount[]
+  financeTransactions FinanceTransaction[]
+  financeImportBatches FinanceImportBatch[]
+  financeCategoryRules FinanceCategoryRule[]
+  financeBudgets FinanceBudget[]
+
+  @@map("users")
+}
+
+model Session {
+  id         String    @id @default(uuid())
+  userId     String
+  tokenHash  String
+  device     String?
+  ip         String?
+  userAgent  String?
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+enum ExternalProvider {
+  telegram
+  whatsapp
+  google
+  apple
+  github
+}
+
+model ExternalAccount {
+  id             String           @id @default(uuid())
+  userId         String
+  provider       ExternalProvider
+  providerUserId String
+  metadata       Json?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerUserId])
+  @@index([userId])
+  @@map("external_accounts")
+}
+
+// ─────────────────────────────────────────────
+// Conversations / Messages (capa semántica)
+// ─────────────────────────────────────────────
+
+enum Channel {
+  telegram
+  whatsapp
+  web
+}
+
+enum ConversationStatus {
+  active
+  archived
+}
+
+model Conversation {
+  id        String             @id @default(uuid())
+  userId    String
+  channel   Channel
+  title     String?
+  status    ConversationStatus @default(active)
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@index([userId, status])
+  @@map("conversations")
+}
+
+enum MessageRole {
+  user
+  assistant
+  system
+  tool
+}
+
+model Message {
+  id                 String      @id @default(uuid())
+  conversationId     String
+  userId             String
+  channel            Channel
+  externalMessageId  String?
+  role               MessageRole
+  content            String
+  messageType        String      @default("text")
+  metadata           Json?
+  createdAt          DateTime    @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, externalMessageId])
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+// ─────────────────────────────────────────────
+// Projects / Tasks
+// ─────────────────────────────────────────────
+
+enum ProjectStatus {
+  active
+  paused
+  archived
+}
+
+model Project {
+  id          String        @id @default(uuid())
+  userId      String
+  name        String
+  description String?
+  color       String?
+  status      ProjectStatus @default(active)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  user    User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tasks   Task[]
+  members ProjectMember[]
+
+  @@index([userId, status])
+  @@map("projects")
+}
+
+enum ProjectRole {
+  owner
+  member
+}
+
+model ProjectMember {
+  id        String      @id @default(uuid())
+  projectId String
+  userId    String
+  role      ProjectRole @default(member)
+  createdAt DateTime    @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@map("project_members")
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  COMPLETED
+  ARCHIVED
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+model RecurringRule {
+  id             String    @id @default(uuid())
+  rrule          String
+  humanReadable  String?
+  timezone       String
+  startDate      DateTime
+  endDate        DateTime?
+  createdAt      DateTime  @default(now())
+
+  tasks Task[]
+
+  @@map("recurring_rules")
+}
+
+model Task {
+  id                  String        @id @default(uuid())
+  userId              String
+  projectId           String?
+  title               String
+  description         String?
+  status              TaskStatus    @default(TODO)
+  priority            TaskPriority  @default(MEDIUM)
+  dueAt               DateTime?
+  endAt               DateTime?
+  estimatedDuration   Int?
+  tags                String[]      @default([])
+  subtasks            Json          @default("[]")
+  completedAt         DateTime?
+  recurringRuleId     String?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project       Project?       @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  recurringRule RecurringRule? @relation(fields: [recurringRuleId], references: [id], onDelete: SetNull)
+  reminders     Reminder[]
+  goalLinks     GoalLink[]
+
+  @@index([userId, status, dueAt])
+  @@map("tasks")
+}
+
+// ─────────────────────────────────────────────
+// Habits / Goals
+// ─────────────────────────────────────────────
+
+model Habit {
+  id            String    @id @default(uuid())
+  userId        String
+  name          String
+  description   String?
+  frequency     String
+  target        Float?
+  unit          String?
+  startDate     DateTime
+  active        Boolean   @default(true)
+  preferredTime String?
+  icon          String    @default("Target")
+  color         String    @default("#6366f1")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  logs      HabitLog[]
+  goalLinks GoalLink[]
+
+  @@index([userId, active])
+  @@map("habits")
+}
+
+model HabitLog {
+  id          String    @id @default(uuid())
+  habitId     String
+  date        DateTime  @db.Date
+  completedAt DateTime?
+  value       Float?
+
+  habit Habit @relation(fields: [habitId], references: [id], onDelete: Cascade)
+
+  @@unique([habitId, date])
+  @@map("habit_logs")
+}
+
+enum GoalStatus {
+  active
+  completed
+  abandoned
+}
+
+model Goal {
+  id           String     @id @default(uuid())
+  userId       String
+  title        String
+  description  String?
+  targetValue  Float?
+  currentValue Float?
+  unit         String?
+  deadline     DateTime?
+  color        String     @default("#f59e0b")
+  status       GoalStatus @default(active)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  user  User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  links GoalLink[]
+
+  @@index([userId, status])
+  @@map("goals")
+}
+
+model GoalLink {
+  id      String  @id @default(uuid())
+  goalId  String
+  taskId  String?
+  habitId String?
+
+  goal  Goal   @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  task  Task?  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  habit Habit? @relation(fields: [habitId], references: [id], onDelete: Cascade)
+
+  @@map("goal_links")
+}
+
+// ─────────────────────────────────────────────
+// Reminders / Calendar / Availability
+// ─────────────────────────────────────────────
+
+enum ReminderStatus {
+  PENDING
+  SENT
+  FAILED
+  CANCELLED
+}
+
+model Reminder {
+  id                String         @id @default(uuid())
+  userId            String
+  taskId            String?
+  title             String
+  remindAt          DateTime
+  status            ReminderStatus @default(PENDING)
+  channelPreference Channel?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  user User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task Task? @relation(fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status, remindAt])
+  @@map("reminders")
+}
+
+enum CalendarProvider {
+  internal
+  google
+  outlook
+  apple
+}
+
+model Calendar {
+  id                 String           @id @default(uuid())
+  userId             String
+  provider           CalendarProvider @default(internal)
+  externalCalendarId String?
+  name               String
+
+  user   User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  events CalendarEvent[]
+
+  @@map("calendars")
+}
+
+model CalendarEvent {
+  id              String   @id @default(uuid())
+  calendarId      String
+  title           String
+  startAt         DateTime
+  endAt           DateTime
+  allDay          Boolean  @default(false)
+  source          String   @default("internal")
+  externalEventId String?
+  metadata        Json?
+
+  calendar Calendar @relation(fields: [calendarId], references: [id], onDelete: Cascade)
+
+  @@index([calendarId, startAt])
+  @@map("calendar_events")
+}
+
+enum AvailabilityType {
+  working
+  lunch
+  blocked
+}
+
+model AvailabilityRule {
+  id        String           @id @default(uuid())
+  userId    String
+  dayOfWeek Int
+  startTime String
+  endTime   String
+  type      AvailabilityType @default(working)
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, dayOfWeek])
+  @@map("availability_rules")
+}
+
+// ─────────────────────────────────────────────
+// Memoria estructurada del asistente
+// ─────────────────────────────────────────────
+
+model UserPreference {
+  id        String   @id @default(uuid())
+  userId    String
+  key       String
+  value     Json
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@map("user_preferences")
+}
+
+model AssistantPendingOperation {
+  id             String   @id @default(uuid())
+  userId         String
+  conversationKey String
+  operation      Json
+  version        Int      @default(0)
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, conversationKey])
+  @@index([expiresAt])
+  @@map("assistant_pending_operations")
+}
+
+// ─────────────────────────────────────────────
+// Mensajería offline-first (ver RELIABILITY.md)
+// ─────────────────────────────────────────────
+
+enum InboundStatus {
+  RECEIVED
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+  RETRYING
+  IGNORED
+}
+
+model InboundMessage {
+  id                      String        @id @default(uuid())
+  provider                Channel
+  externalMessageId       String
+  externalConversationId  String?
+  externalUserId          String?
+  userId                  String?
+  messageType             String        @default("text")
+  content                 String?
+  rawPayload              Json
+  receivedAt              DateTime      @default(now())
+  providerTimestamp       DateTime?
+  status                  InboundStatus @default(RECEIVED)
+  processedAt             DateTime?
+  failedAt                DateTime?
+  retryCount              Int           @default(0)
+  lastError               String?
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@unique([provider, externalMessageId])
+  @@index([status])
+  @@index([provider, externalConversationId, providerTimestamp])
+  @@map("inbound_messages")
+}
+
+enum OutboundStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+  RETRYING
+}
+
+model OutboundMessage {
+  id                       String         @id @default(uuid())
+  userId                   String?
+  channel                  Channel
+  conversationId           String?
+  content                  String
+  relatedInboundMessageId  String?
+  status                   OutboundStatus @default(PENDING)
+  retryCount               Int            @default(0)
+  lastError                String?
+  createdAt                DateTime       @default(now())
+  updatedAt                DateTime       @updatedAt
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([relatedInboundMessageId])
+  @@index([status])
+  @@map("outbound_messages")
+}
+
+enum FinanceImportStatus {
+  success
+  partial
+  error
+}
+
+model FinanceAccount {
+  id                 String   @id @default(uuid())
+  userId             String
+  name               String
+  defaultCurrency    String   @default("EUR")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user         User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions FinanceTransaction[]
+
+  @@index([userId])
+  @@map("finance_accounts")
+}
+
+model FinanceImportBatch {
+  id          String             @id @default(uuid())
+  userId      String
+  fileName    String
+  importedAt  DateTime           @default(now())
+  rowCount    Int                @default(0)
+  status      FinanceImportStatus
+  errorDetail String?
+
+  user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions FinanceTransaction[]
+
+  @@index([userId, importedAt])
+  @@map("finance_import_batches")
+}
+
+model FinanceTransaction {
+  id              String   @id @default(uuid())
+  userId          String
+  accountId       String?
+  operationDate   DateTime @db.Date
+  valueDate       DateTime @db.Date
+  concept         String
+  amount          Decimal  @db.Decimal(18, 2)
+  currency        String
+  balanceAfter    Decimal? @db.Decimal(18, 2)
+  balanceCurrency String?
+  bankMovementId  String?
+  officeCode      String?
+  category        String?
+  importBatchId   String
+  createdAt       DateTime @default(now())
+
+  user        User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account     FinanceAccount?    @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  importBatch FinanceImportBatch @relation(fields: [importBatchId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, bankMovementId, operationDate, amount])
+  @@index([userId, operationDate])
+  @@index([userId, category])
+  @@map("finance_transactions")
+}
+
+model FinanceCategoryRule {
+  id               String   @id @default(uuid())
+  userId           String
+  normalizedConcept String
+  category         String
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, normalizedConcept])
+  @@index([userId])
+  @@map("finance_category_rules")
+}
+
+model FinanceBudget {
+  id           String   @id @default(uuid())
+  userId       String
+  category     String
+  currency     String
+  monthlyLimit Decimal  @db.Decimal(18, 2)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, category, currency])
+  @@index([userId])
+  @@map("finance_budgets")
+}
