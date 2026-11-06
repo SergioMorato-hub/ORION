@@ -44,10 +44,14 @@ function oneMonthAfter(date: string) {
 interface Props {
   task?: Task;
   initialDate?: string;
+  initialTime?: string;
+  initialEndTime?: string;
+  sidePanel?: boolean;
+  onSaved?: (task: Task) => void;
   onClose: () => void;
 }
 
-export function TaskForm({ task, initialDate, onClose }: Props) {
+export function TaskForm({ task, initialDate, initialTime, initialEndTime, sidePanel, onSaved, onClose }: Props) {
   const { user } = useAuth();
   const projects = taskService.projects();
   const [title, setTitle] = useState(task?.title ?? '');
@@ -56,12 +60,20 @@ export function TaskForm({ task, initialDate, onClose }: Props) {
   const [repeat, setRepeat] = useState(false);
   const [repeatUntil, setRepeatUntil] = useState(() => oneMonthAfter(task?.dueDate ?? initialDate ?? todayISO()));
   const [repeatWeekdays, setRepeatWeekdays] = useState<RecurringTaskInput['weekdays']>([]);
-  const [dueTime, setDueTime] = useState(task?.dueTime ?? '');
-  const [dueEndTime, setDueEndTime] = useState(task?.dueEndTime ?? '');
+  const [dueTime, setDueTime] = useState(task?.dueTime ?? initialTime ?? '');
+  const [dueEndTime, setDueEndTime] = useState(task?.dueEndTime ?? initialEndTime ?? '');
   const [priority, setPriority] = useState<Priority>(task?.priority ?? 'medium');
   const [projectId, setProjectId] = useState(task?.projectId ?? '');
   const [tagsInput, setTagsInput] = useState(task?.tags.join(', ') ?? '');
-  const [estimate, setEstimate] = useState(task?.estimateMin?.toString() ?? '');
+  const [estimate, setEstimate] = useState(() => {
+    if (task?.estimateMin) return task.estimateMin.toString();
+    if (!initialTime || !initialEndTime) return '';
+    const [startHour, startMinute] = initialTime.split(':').map(Number);
+    const [endHour, endMinute] = initialEndTime.split(':').map(Number);
+    let duration = endHour! * 60 + endMinute! - (startHour! * 60 + startMinute!);
+    if (duration <= 0) duration += 24 * 60;
+    return duration.toString();
+  });
   const [subtasks, setSubtasks] = useState<Subtask[]>(task?.subtasks ?? []);
   const [newSubtask, setNewSubtask] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -87,8 +99,8 @@ export function TaskForm({ task, initialDate, onClose }: Props) {
       setError('Selecciona una fecha para poder guardar el horario.');
       return;
     }
-    if (dueEndTime && (!dueTime || dueEndTime <= dueTime)) {
-      setError('La hora de finalización debe ser posterior a la de inicio.');
+    if (dueEndTime && !dueTime) {
+      setError('Indica una hora de inicio para poder guardar la hora de finalización.');
       return;
     }
     if (repeat && (!dueTime || !dueEndTime)) {
@@ -128,6 +140,7 @@ export function TaskForm({ task, initialDate, onClose }: Props) {
     try {
       if (task) {
         await taskService.update(task.id, input);
+        onSaved?.({ ...task, ...input });
       } else if (repeat) {
         await taskService.createRecurring({
           idempotencyKey: operationId,
@@ -142,7 +155,8 @@ export function TaskForm({ task, initialDate, onClose }: Props) {
           endTime: dueEndTime,
         }, user?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
       } else {
-        await taskService.create(input, operationId);
+        const created = await taskService.create(input, operationId);
+        onSaved?.(created);
       }
       onClose();
     } catch (reason) {
@@ -158,6 +172,7 @@ export function TaskForm({ task, initialDate, onClose }: Props) {
       title={task ? 'Editar tarea' : 'Nueva tarea'}
       onClose={onClose}
       closeDisabled={saving}
+      sidePanel={sidePanel}
       footer={
         <>
           <button type="button" onClick={onClose} className="btn-ghost" disabled={saving}>
@@ -210,6 +225,7 @@ export function TaskForm({ task, initialDate, onClose }: Props) {
           <div>
             <label htmlFor="task-end-time" className="label">Hora de finalización</label>
             <input id="task-end-time" type="time" value={dueEndTime} onChange={(e) => setDueEndTime(e.target.value)} className="input" />
+            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Si termina antes de la hora de inicio, se entiende que termina al día siguiente.</p>
           </div>
         </div>
 

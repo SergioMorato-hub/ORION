@@ -87,11 +87,40 @@ DELETE /api/reminders/:id
 
 ## Calendar
 ```
-GET    /api/calendar/events        ?from=&to=
-POST   /api/calendar/events
+GET    /api/calendar/calendars
+POST   /api/calendar/calendars     { id, name }
+GET    /api/calendar/events        ?from=<ISO instant>&to=<ISO instant>
+POST   /api/calendar/events       { id, calendarId, title, startAt, endAt, allDay? }
 PATCH  /api/calendar/events/:id
 DELETE /api/calendar/events/:id
+GET    /api/calendar/conflicts     ?from=<ISO instant>&to=<ISO instant>
+POST   /api/calendar/calendars/:calendarId/import/preview  multipart file (.ics)
+POST   /api/calendar/calendars/:calendarId/import          multipart file (.ics), Idempotency-Key UUID
+POST   /api/calendar/calendars/:calendarId/import/:requestKey/undo
 ```
+Las consultas usan el rango semiabierto `[from, to)` en instantes con zona horaria explícita (por ejemplo, ISO 8601 con `Z` o `+01:00`) y admiten como máximo 367 días para incluir años bisiestos y el cambio horario. Devuelven eventos que intersectan el rango, aunque comiencen antes o terminen después. `POST /calendars` crea calendarios internos y `POST /events` crea eventos. Ambos exigen un `id` estable generado por el cliente: los reintentos con el mismo ID no duplican filas; reutilizar el ID de otro usuario o de otro calendario da `409`.
+
+El análisis y la confirmación ICS requieren autenticación y solo aceptan calendarios
+propios del usuario. Ambos endpoints vuelven a analizar el archivo recibido; la
+confirmación nunca confía en un preview calculado por el cliente. Cada ruta limita
+las peticiones a 6 por usuario cada 15 minutos y el fichero a 8 MiB (además del
+límite multipart global de 10 MiB). La confirmación exige `Idempotency-Key` con
+UUID: un reintento con la misma clave y el mismo archivo devuelve el resultado
+anterior; reutilizarla con contenido distinto responde `409`. El preview informa
+altas, actualizaciones, eventos obsoletos, ausencias, posibles duplicados y
+conflictos con campos editados localmente. La confirmación aplica altas y cambios
+en una transacción y crea un snapshot de deshacer con retención de 30 días. No
+borra automáticamente eventos desaparecidos ni actualiza versiones ICS obsoletas.
+El endpoint `undo` acepta la clave UUID usada en la confirmación; restaura o
+elimina solo eventos que no hayan cambiado después de la importación y devuelve
+los IDs que conservó por cambios posteriores.
+Las reglas de recurrencia y ventana están en [ICS_IMPORT.md](./ICS_IMPORT.md).
+
+`GET /conflicts` compara eventos no marcados `allDay` con tareas abiertas que tienen `dueAt` y `endAt`. Incluye recurrencias porque sus ocurrencias ya están materializadas como tareas. No interpreta eventos de todo el día ni tareas sin fin como bloques horarios. Devuelve cada pareja que se solapa según `startA < endB && startB < endA`; los intervalos contiguos no generan conflicto. Todos los recursos se limitan al usuario autenticado. La fecha final de eventos debe ser posterior a la inicial; los intervalos que atraviesan medianoche se guardan como instantes y se aceptan si el fin sigue siendo posterior al inicio.
+
+En el frontend, una tarea no recurrente con hora final anterior o igual a la inicial se interpreta como una tarea que termina al día siguiente y se serializa con un `endAt` posterior. Si tiene hora inicial y estimación pero no hora final explícita, la duración estimada se convierte en `endAt`; las tareas sin duración siguen sin contar como bloques horarios. Las tareas recurrentes mantienen la validación de hora final posterior dentro del mismo día.
+
+`PATCH /events/:id` compara atómicamente los valores actuales del evento antes de escribir. Si otro dispositivo lo modificó entre lectura y escritura, responde `409 CALENDAR_EVENT_MODIFIED` en lugar de sobrescribir el cambio silenciosamente.
 
 ## Planning
 ```
@@ -114,17 +143,17 @@ Todas las rutas requieren autenticación y solo devuelven datos del usuario aute
 Los extractos se procesan localmente en la API; no se envían a servicios externos.
 
 ```
-POST   /api/finance/import          multipart/form-data: file (.xlsx, máximo 10 MB)
+POST   /api/finance/import          multipart/form-data: file (.xls o .xlsx, máximo 10 MB)
 GET    /api/finance/transactions     ?page=&pageSize=&from=&to=&q=&minAmount=&maxAmount=&category=
 GET    /api/finance/summary
-GET    /api/finance/aggregates       ?period=month|3m|12m|all&source=salary|income
+GET    /api/finance/aggregates       ?period=month|3m|12m|all|custom&source=salary|income
 GET    /api/finance/insights
 GET    /api/finance/budgets
 PUT    /api/finance/budgets          { category, currency, monthlyLimit }
 PATCH  /api/finance/transactions/:id/category   { category }
 ```
 
-La importación identifica la cabecera por nombre, acepta metadatos previos y asocia
+La importación admite libros Excel `.xls` y `.xlsx`, identifica la cabecera por nombre, acepta metadatos previos y asocia
 las columnas repetidas `Divisa` con `Importe` y `Saldo` por proximidad. Las filas
 inválidas se notifican sin descartar las válidas; un extracto sin cabecera reconocible
 se rechaza. La respuesta de importación incluye filas revisadas/importadas,
@@ -137,6 +166,8 @@ varias divisas, los agregados se expresan en la divisa del movimiento más recie
 el listado conserva la divisa original de cada movimiento.
 
 `/aggregates` es la fuente de datos agregados para las visualizaciones financieras.
+Para seleccionar fechas concretas, usa `period=custom&from=YYYY-MM-DD&to=YYYY-MM-DD`;
+ambas fechas son inclusivas y `from` no puede ser posterior a `to`.
 Agrupa en PostgreSQL por categoría, mes y día, en la moneda del movimiento más
 reciente y con periodos de calendario de `Europe/Madrid`. El sueldo se define como
 la suma de ingresos positivos categorizados como Nómina, Salario o Ingresos; el
@@ -144,6 +175,8 @@ modo `source=income` usa todos los ingresos positivos no neutros. Excluye
 transferencias y pagos de tarjeta, muestra ahorro/inversión como destino explícito
 y separa un déficit cubierto con saldo previo. Para `period=all`, la serie del mapa
 diario se limita a los 400 días más recientes; los demás agregados respetan el
+periodo completo. Para un intervalo personalizado, el mapa diario muestra como
+máximo los 400 días más recientes del intervalo; los demás agregados respetan el
 periodo completo. La respuesta se valida con un schema de contrato estable.
 
 Las importaciones aplican reglas personales aprendidas y patrones deterministas
@@ -165,6 +198,21 @@ GET    /api/conversations
 GET    /api/conversations/:id/messages
 POST   /api/assistant/message       { conversationId?, content }   → canal "web"
 ```
+
+Pepper dispone de herramientas validadas para consultar conflictos del día o de la
+semana local, buscar el primer hueco de una duración solicitada y mover una tarea
+al siguiente hueco disponible. Estas herramientas leen eventos, tareas abiertas,
+reglas laborales y bloqueos persistidos, siempre limitados al usuario autenticado;
+las tareas sin hora o sin duración no se tratan como bloques horarios. La semana
+empieza el lunes y la disponibilidad se busca hasta 14 días desde la fecha local
+actual. Duraciones explícitas como «2 horas» se convierten en minutos antes de
+ejecutar la búsqueda, y el backend calcula el hueco con la lógica compartida del
+calendario. Los eventos de día completo bloquean su rango al buscar huecos,
+aunque siguen excluidos de los conflictos horarios. Mover una tarea requiere una duración guardada y usa una escritura
+compare-and-swap; si otro dispositivo la cambia, no sobrescribe el cambio. La
+respuesta de una escritura se verifica contra los datos persistidos antes de
+confirmar el resultado al usuario. Los solapes son informativos, no bloquean la
+creación ni el movimiento.
 
 ## Integrations
 

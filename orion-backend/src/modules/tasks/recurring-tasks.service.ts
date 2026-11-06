@@ -111,7 +111,7 @@ export async function createRecurringTaskInTransaction(
       return { rule: existingRule, tasks: existingTasks };
     }
   }
-  const { occurrences, start, endExclusive, finalIncludedDate, endExclusiveDate } = recurringTaskOccurrences(input);
+  const { occurrences, start, endExclusive, finalIncludedDate } = recurringTaskOccurrences(input);
   if (input.projectId) {
     const project = await tx.project.findUnique({ where: { id: input.projectId } });
     if (!project || project.userId !== userId) {

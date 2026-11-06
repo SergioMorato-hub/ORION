@@ -21,8 +21,20 @@ export const listTransactionsQuerySchema = z.object({
 export type ListTransactionsQuery = z.infer<typeof listTransactionsQuerySchema>;
 
 export const financeAggregatesQuerySchema = z.object({
-  period: z.enum(["month", "3m", "12m", "all"]).default("month"),
+  period: z.enum(["month", "3m", "12m", "all", "custom"]).default("month"),
   source: z.enum(["salary", "income"]).default("salary"),
+  from: dateFilter,
+  to: dateFilter,
+}).refine((query) =>
+  query.period !== "custom" || (query.from !== undefined && query.to !== undefined),
+{
+  message: "El periodo personalizado requiere una fecha de inicio y otra de fin.",
+  path: ["from"],
+}).refine((query) =>
+  query.from === undefined || query.to === undefined || query.from <= query.to,
+{
+  message: "La fecha de inicio no puede superar a la fecha de fin.",
+  path: ["to"],
 });
 
 export type FinanceAggregatesQuery = z.infer<typeof financeAggregatesQuerySchema>;
@@ -33,7 +45,7 @@ const financeAggregateCategorySchema = z.object({
 });
 
 export const financeAggregatesResponseSchema = z.object({
-  period: z.enum(["month", "3m", "12m", "all"]),
+  period: z.enum(["month", "3m", "12m", "all", "custom"]),
   source: z.enum(["salary", "income"]),
   currency: z.string().nullable(),
   range: z.object({ from: z.string().nullable(), to: z.string() }),

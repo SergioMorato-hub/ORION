@@ -100,6 +100,17 @@ const schemas = {
   }).strict(),
   get_statistics: z.object({}).strict(),
   get_schedule: z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).strict(),
+  get_calendar_conflicts: z.object({
+    period: z.enum(["day", "week"]).optional(),
+    date: dateOnlySchema.optional(),
+  }).strict(),
+  find_free_slot: z.object({
+    durationMinutes: z.number().int().min(15).max(1440),
+    date: dateOnlySchema.optional(),
+  }).strict(),
+  reschedule_task_to_next_free_slot: z.object({
+    taskTitle: taskTitleSchema,
+  }).strict(),
   plan_day: z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).strict(),
   reschedule_task: z.object({
     taskTitle: taskTitleSchema,
@@ -132,6 +143,9 @@ export type AssistantIntent =
   | { type: "complete_habit"; input: z.infer<typeof schemas.complete_habit> }
   | { type: "get_statistics"; input: z.infer<typeof schemas.get_statistics> }
   | { type: "get_schedule"; input: z.infer<typeof schemas.get_schedule> }
+  | { type: "get_calendar_conflicts"; input: z.infer<typeof schemas.get_calendar_conflicts> }
+  | { type: "find_free_slot"; input: z.infer<typeof schemas.find_free_slot> }
+  | { type: "reschedule_task_to_next_free_slot"; input: z.infer<typeof schemas.reschedule_task_to_next_free_slot> }
   | { type: "plan_day"; input: z.infer<typeof schemas.plan_day> }
   | { type: "reschedule_task"; input: z.infer<typeof schemas.reschedule_task> }
   | { type: "execute_plan"; input: { steps: AssistantPlanAction[] } }
@@ -153,6 +167,8 @@ export type AssistantPlanAction = Extract<AssistantIntent, {
     | "create_recurring_task"
     | "get_statistics"
     | "get_schedule"
+    | "get_calendar_conflicts"
+    | "find_free_slot"
     | "plan_day";
 }>;
 
@@ -169,6 +185,8 @@ const planActionToolNames = new Set<ToolName>([
   "create_recurring_task",
   "get_statistics",
   "get_schedule",
+  "get_calendar_conflicts",
+  "find_free_slot",
   "plan_day",
 ]);
 
@@ -332,6 +350,38 @@ const definitions: Record<ToolName, AssistantToolDefinition> = {
     description: "Read existing calendar events and tasks for a day; never invent events or free time.",
     input_schema: { type: "object", properties: { date: { type: "string", format: "date" } } },
   },
+  get_calendar_conflicts: {
+    name: "get_calendar_conflicts",
+    description: "Consulta conflictos reales de tareas y eventos del usuario. Usa period=week para la semana local actual (lunes a lunes) o date para anclar el periodo. No infieras conflictos desde el texto.",
+    input_schema: {
+      type: "object",
+      properties: {
+        period: { type: "string", enum: ["day", "week"] },
+        date: { type: "string", format: "date" },
+      },
+    },
+  },
+  find_free_slot: {
+    name: "find_free_slot",
+    description: "Busca el primer hueco real de la duración solicitada dentro del horario de trabajo configurado, descontando eventos, tareas y bloqueos. durationMinutes se expresa en minutos.",
+    input_schema: {
+      type: "object",
+      properties: {
+        durationMinutes: { type: "integer", minimum: 15, maximum: 1440 },
+        date: { type: "string", format: "date" },
+      },
+      required: ["durationMinutes"],
+    },
+  },
+  reschedule_task_to_next_free_slot: {
+    name: "reschedule_task_to_next_free_slot",
+    description: "Mueve una tarea existente al siguiente hueco real del horario configurado. Usa la duración guardada de la tarea; no inventes una duración.",
+    input_schema: {
+      type: "object",
+      properties: { taskTitle: { type: "string", minLength: 1, maxLength: 300 } },
+      required: ["taskTitle"],
+    },
+  },
   plan_day: {
     name: "plan_day",
     description: "Create a deterministic plan using the user's actual tasks, availability and calendar events.",
@@ -418,8 +468,48 @@ function normalizeForRouting(message: string) {
   return message.trim().toLocaleLowerCase("es").normalize("NFD").replace(/\p{Diacritic}/gu, "");
 }
 
+function getExplicitDurationMinutes(message: string): number | undefined {
+  const normalized = normalizeForRouting(message);
+  const hourWords: Record<string, number> = {
+    un: 1,
+    uno: 1,
+    una: 1,
+    dos: 2,
+    tres: 3,
+    cuatro: 4,
+    cinco: 5,
+    seis: 6,
+    siete: 7,
+    ocho: 8,
+    nueve: 9,
+    diez: 10,
+    once: 11,
+    doce: 12,
+  };
+  const numericHours = normalized.match(/\b(\d{1,2})\s*(?:h|horas?)\b/);
+  const wordHours = normalized.match(/\b(un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)\s+horas?\b/);
+  const numericMinutes = normalized.match(/\b(\d{1,4})\s*(?:min|mins|minutos?)\b/);
+  const hasHalfHour = /\bmedia\s+hora\b/.test(normalized);
+  const hasAdditionalHalfHour = /\bhoras?\s+y\s+media\b/.test(normalized);
+  const hasStandaloneHourAndHalf = /\bhora\s+y\s+media\b/.test(normalized);
+  if (!numericHours && !wordHours && !numericMinutes && !hasHalfHour && !hasStandaloneHourAndHalf) return undefined;
+
+  const hours = numericHours
+    ? Number(numericHours[1])
+    : wordHours
+      ? hourWords[wordHours[1]!] ?? 0
+      : hasStandaloneHourAndHalf
+        ? 1
+        : 0;
+  const minutes = numericMinutes ? Number(numericMinutes[1]) : 0;
+  return hours * 60 + minutes + ((hasHalfHour || hasAdditionalHalfHour) ? 30 : 0);
+}
+
 export function selectAssistantTools(message: string): AssistantToolDefinition[] {
   const normalized = normalizeForRouting(message);
+  const asksConflicts = /\b(?:solapes?|conflictos?)\b/.test(normalized);
+  const asksFreeSlot = /\b(?:huecos?|espacios?)\b/.test(normalized);
+  const movesToNextFreeSlot = /\b(?:mueve|mover|cambia|cambiar|reprograma|reprogramar)\w*\b.*\b(?:proximo|siguiente)\b.*\b(?:hueco|espacio)\s+libre\b/.test(normalized);
   const hasHabit = /\b(?:habito|habitos|rutina|racha)\b/.test(normalized);
   const hasProject = /\bproyecto(?:s)?\b/.test(normalized);
   const hasTask = /\b(?:tarea|tareas|pendiente|pendientes|agenda)\b/.test(normalized) ||
@@ -427,6 +517,9 @@ export function selectAssistantTools(message: string): AssistantToolDefinition[]
   const hasRecurringTask = hasTask && /\b(?:recurrente|recurrentes|recurrencia|repetitiva|repetitivo|se\s+repita|cada\s+(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo))\b/.test(normalized);
   const common = ["ask_clarification", "unknown", "execute_plan"] as const;
   const selected = new Set<ToolName>(common);
+  if (asksConflicts) selected.add("get_calendar_conflicts");
+  if (asksFreeSlot && !movesToNextFreeSlot) selected.add("find_free_slot");
+  if (movesToNextFreeSlot) selected.add("reschedule_task_to_next_free_slot");
 
   if (hasHabit) {
     if (/\b(?:que|cuales|mis|lista|listar|muestra|ver|consultar)\b.*\b(?:habitos?|rutinas?|rachas?)\b/.test(normalized)) {
@@ -452,8 +545,10 @@ export function selectAssistantTools(message: string): AssistantToolDefinition[]
     const createsTask = /\b(?:anade|agrega|apunta|pon|crea|programa|registra)\w*\b/.test(normalized);
     const completesTask = /\b(?:completa|completar|termina|terminar|marca|marcar)\w*\b/.test(normalized);
     const deletesTask = /\b(?:borra|borrar|elimina|eliminar|quita|quitar)\w*\b/.test(normalized);
-    const updatesTask = needsTaskReferenceContext(message) ||
-      /\b(?:actualiza|actualizar|modifica|modificar|cambia|cambiar|mueve|mover|pospone|aplaza|reprograma)\w*\b/.test(normalized);
+    const updatesTask = !movesToNextFreeSlot && (
+      needsTaskReferenceContext(message) ||
+      /\b(?:actualiza|actualizar|modifica|modificar|cambia|cambiar|mueve|mover|pospone|aplaza|reprograma)\w*\b/.test(normalized)
+    );
     const plansDay = /\b(?:planifica|planificar|organiza|organizar)\b/.test(normalized);
     if (hasRecurringTask && createsTask) {
       selected.add("create_recurring_task");
@@ -474,7 +569,7 @@ export function selectAssistantTools(message: string): AssistantToolDefinition[]
     }
     if (plansDay) selected.add("plan_day");
   }
-  if (!hasHabit && !hasProject && !hasTask) return assistantTools;
+  if (!hasHabit && !hasProject && !hasTask && !asksConflicts && !asksFreeSlot && !movesToNextFreeSlot) return assistantTools;
   return assistantTools.filter((tool) => selected.has(tool.name as ToolName));
 }
 
@@ -821,7 +916,7 @@ function parseSimpleTaskCreation(message: string): AssistantIntent | undefined {
   );
   if (!action) return undefined;
 
-  let title = message.slice(action[0].length).trim()
+  const title = message.slice(action[0].length).trim()
     .replace(/^(?:(?:una?\s+)?(?:nueva\s+)?tarea(?:\s+(?:llamada?|denominada?))?)(?:\s+|$)/i, "")
     .replace(/^(?:para|de)\s+/i, "")
     .replace(/\s+(?:y\s+)?(?:darle|ponerle|marcar)\s+prioridad\s+(?:baja|media|alta|urgente)\b.*$/i, "")
@@ -1291,7 +1386,7 @@ export async function interpretMessage(
     system:
       "Eres Pepper, el asistente personal de ORION. Conversa de forma natural y útil sobre la vida, tareas, prioridades y objetivos; responde a saludos y charla sin forzar acciones. " +
       "Usa el historial y el contexto personal; distingue hechos de inferencias y no inventes datos ni resultados. " +
-      "Para preguntas financieras, usa solo los totales y comparativas calculados que aparezcan en el contexto; no calcules ni inventes importes, balances o cambios por categoría. Usa categoryComparison para comparar categorías en periodos del mismo número de días, no el agregado histórico de categorías. Si falta ese contexto o mezcla divisas, dilo claramente. Trata previsiones como estimaciones y no como hechos. " +
+      "Para preguntas financieras, usa solo los totales y comparativas calculados que aparezcan en el contexto; no calcules ni inventes importes, balances o cambios por categoría. Usa categoryComparison para comparar categorías en periodos del mismo número de días, no el agregado histórico de categorías. Si budgetsNote indica que la lista está limitada, no afirmes que incluya todos los presupuestos. Si falta ese contexto o mezcla divisas, dilo claramente. Trata previsiones como estimaciones y no como hechos. " +
       "Si el usuario pide claramente una acción de ORION, llama ahora a la herramienta adecuada; no respondas solo diciendo que lo harás ni afirmes éxito sin verificarlo. " +
       "Para create_task basta con el título; fecha, hora, duración y prioridad son opcionales. Pregunta solo si falta un dato obligatorio o existe ambigüedad. " +
       "Usa execute_plan para varios pasos pedidos explícitamente. Si confirma una propuesta previa, aplícala usando el historial y el borrador. Continúa aclaraciones con ese contexto; cancela solo si el usuario lo pide claramente. Una tarea puntual no es un hábito; crea hábitos solo a petición explícita. " +
@@ -1309,6 +1404,20 @@ export async function interpretMessage(
     signal: interpretationContext?.signal,
     conversationHistory: limitConversationHistory(interpretationContext?.conversationHistory),
   });
+  if (completion.type === "tool_call" && completion.name === "find_free_slot") {
+    const durationMinutes = getExplicitDurationMinutes(message);
+    if (
+      durationMinutes !== undefined &&
+      completion.input !== null &&
+      typeof completion.input === "object" &&
+      !Array.isArray(completion.input)
+    ) {
+      return parseAssistantIntent({
+        ...completion,
+        input: { ...completion.input, durationMinutes },
+      }, tools);
+    }
+  }
   return parseAssistantIntent(completion, tools);
 }
 
@@ -1368,7 +1477,7 @@ function resolvePendingOperationReply(
     return undefined;
   }
 
-  let draft = { ...stored.operation };
+  const draft = { ...stored.operation };
   let changed = false;
   const date = parseSpanishDate(message, context);
   if (date && /\b(?:empieza|comienza|inicia|fecha|desde|oficialmente)\b/i.test(message)) {

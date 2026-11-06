@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
-import {
-  interpretMessage,
-  parseAssistantIntent,
-} from "./intent-parser.js";
+import { interpretMessage } from "./intent-parser.js";
 import type { AssistantToolDefinition, LLMCompletion, LLMProvider } from "./llm-provider.js";
 import { recurringTaskOccurrences } from "@/modules/tasks/recurring-tasks.service.js";
 import { executeAssistantIntent } from "./assistant.service.js";

@@ -48,6 +48,15 @@ function formatDate(value: string) {
     .format(new Date(value));
 }
 
+function currentMonthRange() {
+  const today = new Date();
+  const year = today.getFullYear();
+  const month = today.getMonth() + 1;
+  const from = `${year}-${String(month).padStart(2, '0')}-01`;
+  const to = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  return { from, to };
+}
+
 function Panel({ children, className = '' }: { children: React.ReactNode; className?: string }) {
   return <section className={`surface min-w-0 p-4 sm:p-5 ${className}`}>{children}</section>;
 }
@@ -109,6 +118,7 @@ export function FinancePage() {
   const [minAmount, setMinAmount] = useState('');
   const [maxAmount, setMaxAmount] = useState('');
   const [period, setPeriod] = useState<FinancePeriod>('month');
+  const [chartRange, setChartRange] = useState(currentMonthRange);
   const [incomeSource, setIncomeSource] = useState<FinanceIncomeSource>('salary');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [budgetCategory, setBudgetCategory] = useState(financeCategories[0]!);
@@ -134,7 +144,7 @@ export function FinancePage() {
         financeApi.transactions(filters),
         financeApi.insights(),
         financeApi.budgets(),
-        financeApi.aggregates(period, incomeSource),
+        financeApi.aggregates(period, incomeSource, period === 'custom' ? chartRange : undefined),
       ]);
       setSummary(nextSummary);
       setTransactions(nextTransactions);
@@ -146,7 +156,7 @@ export function FinancePage() {
     } finally {
       setLoading(false);
     }
-  }, [from, incomeSource, maxAmount, minAmount, page, period, search, selectedCategory, to]);
+  }, [chartRange, from, incomeSource, maxAmount, minAmount, page, period, search, selectedCategory, to]);
 
   useEffect(() => {
     void loadData();
@@ -157,8 +167,8 @@ export function FinancePage() {
     setImportResult(null);
     setImportError(null);
     setImportState('parsing');
-    if (!file.name.toLowerCase().endsWith('.xlsx')) {
-      setImportError('Selecciona un archivo .xlsx.');
+    if (!/\.(xlsx|xls)$/i.test(file.name)) {
+      setImportError('Selecciona un archivo .xls o .xlsx.');
       setImportState('error');
       return;
     }
@@ -213,7 +223,7 @@ export function FinancePage() {
 
   const currency = summary?.currency ?? null;
   const monthlyTrend = aggregates?.monthlyTrend ?? [];
-  const periodTitle: Record<FinancePeriod, string> = { month: 'este mes', '3m': '3 meses', '12m': '12 meses', all: 'todo el periodo' };
+  const periodTitle: Record<FinancePeriod, string> = { month: 'este mes', '3m': '3 meses', '12m': '12 meses', all: 'todo el periodo', custom: 'periodo personalizado' };
   const noData = !loading && !loadError && transactions.pagination.total === 0 && !search && !from && !to && !minAmount && !maxAmount && !selectedCategory;
   const busy = importState === 'parsing' || importState === 'importing';
 
@@ -238,12 +248,12 @@ export function FinancePage() {
         <div className="grid gap-4 md:grid-cols-[1fr_auto] md:items-center">
           <div>
             <h2 className="font-medium">Importar extracto</h2>
-            <p className="mt-1 text-sm text-[var(--text-dim)]">Arrastra un Excel .xlsx o selecciónalo desde tu dispositivo. Máximo 10 MB.</p>
+            <p className="mt-1 text-sm text-[var(--text-dim)]">Arrastra un Excel .xls o .xlsx o selecciónalo desde tu dispositivo. Máximo 10 MB.</p>
           </div>
           <input
             ref={inputRef}
             type="file"
-            accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             className="sr-only"
             onChange={(event) => {
               void handleFile(event.currentTarget.files?.[0]);
@@ -341,6 +351,7 @@ export function FinancePage() {
         loading={loading}
         error={loadError}
         onPeriodChange={setPeriod}
+        onCustomRangeChange={(range) => setChartRange(range)}
         onSourceChange={setIncomeSource}
         onRetry={() => void loadData()}
         onCategoryClick={(category) => {
@@ -446,7 +457,7 @@ export function FinancePage() {
       {noData && <Panel className="py-8 text-center">
         <FileSpreadsheet size={24} className="mx-auto text-[var(--accent)]" />
         <h2 className="mt-3 font-medium">Tu panel financiero está listo</h2>
-        <p className="mx-auto mt-2 max-w-md text-sm text-[var(--text-dim)]">Importa un extracto .xlsx para descubrir el destino de tus ingresos y la evolución de tus movimientos.</p>
+        <p className="mx-auto mt-2 max-w-md text-sm text-[var(--text-dim)]">Importa un extracto .xls o .xlsx para descubrir el destino de tus ingresos y la evolución de tus movimientos.</p>
       </Panel>}
 
       <Panel>

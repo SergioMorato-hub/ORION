@@ -127,7 +127,7 @@ services:
 
   frontend:
     build:
-      context: ../momentum-frontend
+      context: ../orion-frontend
       dockerfile: Dockerfile
     restart: unless-stopped
     ports:

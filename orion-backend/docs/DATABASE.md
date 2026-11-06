@@ -116,10 +116,22 @@ createdAt, updatedAt
 ### Calendar / CalendarEvent
 ```
 Calendar: id, userId, provider (internal|google|outlook|apple), externalCalendarId (nullable), name
-CalendarEvent: id, calendarId, title, startAt, endAt, allDay, source (internal|external),
+CalendarEvent: id, calendarId, title, description (nullable), location (nullable),
+  startAt, endAt, allDay, recurrenceRule (nullable), source (internal|external),
   externalEventId (nullable), metadata (JSONB)
 ```
 `provider = internal` cubre eventos creados dentro de ORION sin integración externa aún.
+
+`CalendarImportSource` representa una fuente ICS persistente asociada a un
+usuario y calendario. `CalendarEvent` conserva la fuente, UID externo,
+`recurrenceKey` (vacía para evento único; instante original UTC para cada
+ocurrencia recurrente), secuencia, hash de contenido y campos editados
+localmente. La identidad importada es única por
+`(userId, importSourceId, externalUid, recurrenceKey)`. `CalendarImportSnapshot` guarda el resultado idempotente y el before-image para
+deshacer importaciones, con clave única de petición y retención de 30 días. La
+ventana recurrente predeterminada es de 90 días anteriores y 365 días futuros
+en hora local. Consulta [ICS_IMPORT.md](./ICS_IMPORT.md) para los límites y
+reglas de conciliación.
 
 ### AvailabilityRule
 ```

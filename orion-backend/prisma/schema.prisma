@@ -52,6 +52,9 @@ model User {
   financeImportBatches FinanceImportBatch[]
   financeCategoryRules FinanceCategoryRule[]
   financeBudgets FinanceBudget[]
+  calendarImportSources CalendarImportSource[]
+  calendarImportSnapshots CalendarImportSnapshot[]
+  importedCalendarEvents CalendarEvent[]
 
   @@map("users")
 }
@@ -398,6 +401,7 @@ model Calendar {
 
   user   User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   events CalendarEvent[]
+  importSources CalendarImportSource[]
 
   @@map("calendars")
 }
@@ -409,14 +413,68 @@ model CalendarEvent {
   startAt         DateTime
   endAt           DateTime
   allDay          Boolean  @default(false)
+  description     String?
+  location        String?
+  recurrenceRule  String?
   source          String   @default("internal")
   externalEventId String?
   metadata        Json?
+  userId          String?
+  importSourceId  String?
+  externalUid     String?
+  recurrenceKey   String   @default("")
+  recurrenceId    DateTime?
+  sequence        Int?
+  lastModified    DateTime?
+  contentHash     String?
+  locallyEditedFields String[] @default([])
 
   calendar Calendar @relation(fields: [calendarId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+  importSource CalendarImportSource? @relation(fields: [importSourceId], references: [id], onDelete: Cascade)
 
   @@index([calendarId, startAt])
+  @@index([importSourceId, startAt, endAt])
+  @@unique([userId, importSourceId, externalUid, recurrenceKey], map: "calendar_events_import_identity_key")
   @@map("calendar_events")
+}
+
+model CalendarImportSource {
+  id             String   @id @default(uuid())
+  userId         String
+  calendarId     String
+  name           String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  lastImportedAt DateTime?
+
+  user     User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  calendar Calendar                @relation(fields: [calendarId], references: [id], onDelete: Cascade)
+  events   CalendarEvent[]
+  snapshots CalendarImportSnapshot[]
+
+  @@index([userId])
+  @@index([calendarId])
+  @@unique([userId, calendarId, name], map: "calendar_import_sources_userId_calendarId_name_key")
+  @@map("calendar_import_sources")
+}
+
+model CalendarImportSnapshot {
+  id             String   @id @default(uuid())
+  userId         String
+  importSourceId String
+  requestKey     String
+  createdAt      DateTime @default(now())
+  expiresAt      DateTime
+  payload        Json
+
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  importSource CalendarImportSource @relation(fields: [importSourceId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@index([userId, importSourceId, createdAt])
+  @@unique([userId, importSourceId, requestKey], map: "calendar_import_snapshots_request_key")
+  @@map("calendar_import_snapshots")
 }
 
 enum AvailabilityType {

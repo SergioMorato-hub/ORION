@@ -10,10 +10,10 @@
 
 ## Iniciar
 
-Desde PowerShell, en la carpeta raíz del repositorio `momentum`:
+Desde PowerShell, en la carpeta raíz del repositorio `ORION`:
 
 ```powershell
-cd momentum-backend
+cd orion-backend
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 # Genera dos claves independientes con:
 node -e "console.log(require('node:crypto').randomBytes(48).toString('base64'))"
@@ -30,11 +30,7 @@ Docker Desktop no puede asignar la GPU, revisa la compatibilidad de GPU de WSL 2
 y el controlador NVIDIA de Windows antes de iniciar los servicios.
 
 El proyecto de Compose conserva internamente el nombre `momentum-backend` para
-reutilizar los contenedores y volúmenes existentes después del renombrado.
-Se conserva el directorio físico `momentum-frontend` porque el repositorio
-versiona su carpeta `node_modules`; moverla cambiaría miles de rutas de
-dependencias. `momentum-backend` también mantiene su ruta para que los comandos
-y contextos de Compose sigan estables. Los paquetes npm sí se llaman ORION.
+reutilizar los contenedores y volúmenes existentes después del renombrado. Los
 
 La primera ejecución construye las imágenes y descarga PostgreSQL, Redis y
 Ollama. El modelo de Ollama se guarda por separado en un volumen persistente;
@@ -45,7 +41,7 @@ docker compose exec ollama ollama pull qwen2.5:7b-instruct-q4_K_M
 ```
 
 Para desarrollar sin el contenedor frontend, arranca las dependencias desde
-`momentum-backend` y ejecuta API y Vite en terminales separadas:
+`orion-backend` y ejecuta API y Vite en terminales separadas:
 
 ```powershell
 docker compose up -d postgres redis ollama
@@ -56,7 +52,7 @@ npm run dev
 ```
 
 ```powershell
-cd ..\momentum-frontend
+cd ..\orion-frontend
 npm ci
 npm run dev -- --host 127.0.0.1
 ```
@@ -73,11 +69,11 @@ arranque normal.
 ## Aplicar cambios del frontend con Docker
 
 El servicio `frontend` sirve el `dist` generado al construir su imagen; editar
-archivos en `momentum-frontend/src` no actualiza un contenedor ya construido.
+archivos en `orion-frontend/src` no actualiza un contenedor ya construido.
 Después de cambiar el frontend, reconstruye y recrea ese servicio:
 
 ```powershell
-cd ..\momentum-backend
+cd ..\orion-backend
 docker compose up --build -d frontend
 ```
 

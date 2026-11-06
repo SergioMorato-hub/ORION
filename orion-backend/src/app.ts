@@ -26,6 +26,7 @@ import { tasksRoutes } from "@/modules/tasks/tasks.routes.js";
 import { telegramLinkRoutes } from "@/modules/integrations/telegram/telegram-link.routes.js";
 import { assistantRoutes } from "@/modules/assistant/assistant.routes.js";
 import { financeRoutes } from "@/modules/finance/finance.routes.js";
+import { calendarRoutes } from "@/modules/calendar/calendar.routes.js";
 
 /**
  * Construye (sin arrancar a escuchar) la instancia de Fastify.
@@ -78,6 +79,7 @@ export async function buildApp() {
   await app.register(habitsRoutes, { prefix: "/api/habits" });
   await app.register(goalsRoutes, { prefix: "/api/goals" });
   await app.register(remindersRoutes, { prefix: "/api/reminders" });
+  await app.register(calendarRoutes, { prefix: "/api/calendar" });
   await app.register(assistantRoutes, { prefix: "/api/assistant" });
   await app.register(financeRoutes, { prefix: "/api/finance" });
   await app.register(telegramLinkRoutes, { prefix: "/api/integrations/telegram" });

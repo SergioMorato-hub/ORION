@@ -4,6 +4,9 @@ import { logger } from "@/shared/logging/logger.js";
 import { disconnectPrisma } from "@/shared/database/prisma.js";
 import { disconnectRedis } from "@/shared/database/redis.js";
 import { closeTelegramQueue } from "@/modules/integrations/telegram/telegram.queue.js";
+import { cleanupExpiredIcsImportSnapshots } from "@/modules/calendar/ics-import.application.service.js";
+
+const ICS_SNAPSHOT_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 
 async function main() {
   const app = await buildApp();
@@ -21,8 +24,20 @@ async function main() {
     process.exit(1);
   }
 
+  const cleanupIcsSnapshots = () => {
+    void cleanupExpiredIcsImportSnapshots().then((deleted) => {
+      if (deleted > 0) logger.info({ deleted }, "Expired ICS import snapshots cleaned up");
+    }).catch((err: unknown) => {
+      logger.error({ err }, "Failed to clean up expired ICS import snapshots");
+    });
+  };
+  cleanupIcsSnapshots();
+  const icsSnapshotCleanupTimer = setInterval(cleanupIcsSnapshots, ICS_SNAPSHOT_CLEANUP_INTERVAL_MS);
+  icsSnapshotCleanupTimer.unref();
+
   const shutdown = async (signal: string) => {
     logger.info({ signal }, "Shutting down gracefully");
+    clearInterval(icsSnapshotCleanupTimer);
     try {
       await app.close();
       await closeTelegramQueue();

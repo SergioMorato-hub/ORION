@@ -659,7 +659,7 @@ function parseSimpleTaskCreation(message: string): AssistantIntent | undefined {
   );
   if (!action) return undefined;
 
-  let title = message.slice(action[0].length).trim()
+  const title = message.slice(action[0].length).trim()
     .replace(/^(?:(?:una?\s+)?(?:nueva\s+)?tarea(?:\s+(?:llamada?|denominada?))?)(?:\s+|$)/i, "")
     .replace(/^(?:para|de)\s+/i, "")
     .replace(/\s+(?:y\s+)?(?:darle|ponerle|marcar)\s+prioridad\s+(?:baja|media|alta|urgente)\b.*$/i, "")
@@ -1150,7 +1150,7 @@ function resolvePendingOperationReply(
     return undefined;
   }
 
-  let draft = { ...stored.operation };
+  const draft = { ...stored.operation };
   let changed = false;
   const date = parseSpanishDate(message, context);
   if (date && /\b(?:empieza|comienza|inicia|fecha|desde|oficialmente)\b/i.test(message)) {

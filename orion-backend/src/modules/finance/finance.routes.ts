@@ -20,6 +20,11 @@ const XLSX_MIME_TYPES = new Set([
   "application/zip",
   "application/vnd.ms-excel",
 ]);
+const XLS_MIME_TYPES = new Set([
+  "application/vnd.ms-excel",
+  "application/octet-stream",
+  "application/x-ole-storage",
+]);
 
 function safeFileName(fileName: string) {
   return fileName.replace(/[\\/]/g, "_").replace(/[\u0000-\u001f]/g, "").slice(0, 255) || "extracto.xlsx";
@@ -30,10 +35,16 @@ export const financeRoutes: FastifyPluginAsyncZod = async (app) => {
 
   app.post("/import", { logLevel: "silent" }, async (request, reply) => {
     const file = await request.file();
-    if (!file) throw new ValidationError("Adjunta un fichero .xlsx para importar.");
+    if (!file) throw new ValidationError("Adjunta un fichero .xls o .xlsx para importar.");
     const fileName = safeFileName(file.filename);
-    if (!fileName.toLowerCase().endsWith(".xlsx") || !XLSX_MIME_TYPES.has(file.mimetype.toLowerCase())) {
-      throw new ValidationError("El fichero debe ser un libro Excel .xlsx válido.");
+    const extension = fileName.toLowerCase().split(".").pop();
+    const acceptedMimeTypes = extension === "xlsx"
+      ? XLSX_MIME_TYPES
+      : extension === "xls"
+        ? XLS_MIME_TYPES
+        : null;
+    if (!acceptedMimeTypes || !acceptedMimeTypes.has(file.mimetype.toLowerCase())) {
+      throw new ValidationError("El fichero debe ser un libro Excel .xls o .xlsx válido.");
     }
 
     let buffer: Buffer;
@@ -48,8 +59,8 @@ export const financeRoutes: FastifyPluginAsyncZod = async (app) => {
     if (buffer.length > MAX_FILE_SIZE) {
       throw new ValidationError("El fichero supera el límite máximo de 10 MB.");
     }
-    if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
-      throw new ValidationError("El contenido no es un libro Excel .xlsx válido.");
+    if (buffer.length < 4) {
+      throw new ValidationError("El contenido no es un libro Excel .xls o .xlsx válido.");
     }
 
     let parsed;

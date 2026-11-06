@@ -1,4 +1,5 @@
 import ExcelJS from "exceljs";
+import * as XLSX from "@e965/xlsx";
 import { financeTransactionRowSchema, type FinanceTransactionRow } from "./finance.schemas.js";
 
 export class FinanceWorkbookError extends Error {
@@ -201,7 +202,54 @@ function finishParsing(state: FinanceParseState): ParsedFinanceWorkbook {
   };
 }
 
+function parseRows(rows: Array<{ number: number; values: unknown[] }>): ParsedFinanceWorkbook {
+  let headerRow = -1;
+  let mapping: HeaderMapping | null = null;
+  for (const row of rows.slice(0, 100)) {
+    const candidate = getHeaderMapping(row.values);
+    if (candidate) {
+      headerRow = row.number;
+      mapping = candidate;
+      break;
+    }
+  }
+  if (!mapping) throw new FinanceWorkbookError("No se reconoce la cabecera del extracto bancario.");
+  const state: FinanceParseState = { totalRows: 0, transactions: [], errors: [] };
+  for (const row of rows) {
+    if (row.number > headerRow) parseDataRow(row.number, row.values, mapping, state);
+  }
+  return finishParsing(state);
+}
+
 export async function parseFinanceWorkbook(buffer: Uint8Array): Promise<ParsedFinanceWorkbook> {
+  const isXlsx = buffer[0] === 0x50 && buffer[1] === 0x4b;
+  const isXls = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]
+    .every((byte, index) => buffer[index] === byte);
+
+  if (isXls) {
+    let workbook: XLSX.WorkBook;
+    try {
+      workbook = XLSX.read(buffer, { type: "buffer", cellDates: false });
+    } catch {
+      throw new FinanceWorkbookError("El fichero no contiene un libro Excel .xls válido.");
+    }
+    const sheetName = workbook.SheetNames.find((name) => workbook.Sheets[name]?.["!ref"]);
+    const worksheet = sheetName ? workbook.Sheets[sheetName] : undefined;
+    if (!worksheet) throw new FinanceWorkbookError("El fichero no contiene una hoja con movimientos.");
+    const sheetRows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
+      header: 1,
+      raw: true,
+      defval: undefined,
+      blankrows: true,
+      range: 0,
+    });
+    return parseRows(sheetRows.map((values, index) => ({
+      number: index + 1,
+      values: [undefined, ...values],
+    })));
+  }
+
+  if (!isXlsx) throw new FinanceWorkbookError("El fichero no contiene un libro Excel .xls o .xlsx válido.");
   const workbook = new ExcelJS.Workbook();
   try {
     const workbookBuffer = new ArrayBuffer(buffer.byteLength);
@@ -212,23 +260,11 @@ export async function parseFinanceWorkbook(buffer: Uint8Array): Promise<ParsedFi
   }
   const worksheet = workbook.worksheets.find((sheet) => sheet.rowCount > 0);
   if (!worksheet) throw new FinanceWorkbookError("El fichero no contiene una hoja con movimientos.");
-  let headerRow = 0;
-  let mapping: HeaderMapping | null = null;
-  for (let rowNumber = 1; rowNumber <= Math.min(worksheet.rowCount, 100); rowNumber += 1) {
-    const candidate = getHeaderMapping(rowValues(worksheet.getRow(rowNumber)));
-    if (candidate) {
-      headerRow = rowNumber;
-      mapping = candidate;
-      break;
-    }
-  }
-  if (!mapping) throw new FinanceWorkbookError("No se reconoce la cabecera del extracto bancario.");
-  const state: FinanceParseState = { totalRows: 0, transactions: [], errors: [] };
-  for (let rowNumber = headerRow + 1; rowNumber <= worksheet.rowCount; rowNumber += 1) {
-    const row = worksheet.getRow(rowNumber);
-    parseDataRow(row.number, rowValues(row), mapping, state);
-  }
-  return finishParsing(state);
+  const rows = Array.from({ length: worksheet.rowCount }, (_, index) => {
+    const row = worksheet.getRow(index + 1);
+    return { number: row.number, values: rowValues(row) };
+  });
+  return parseRows(rows);
 }
 
 export function financeDeduplicationKey(transaction: FinanceTransactionRow): string {

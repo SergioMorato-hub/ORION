@@ -8,9 +8,10 @@ interface Props {
   children: ReactNode;
   footer?: ReactNode;
   closeDisabled?: boolean;
+  sidePanel?: boolean;
 }
 
-export function Modal({ title, onClose, children, footer, closeDisabled = false }: Props) {
+export function Modal({ title, onClose, children, footer, closeDisabled = false, sidePanel = false }: Props) {
   const titleId = useId();
 
   return (
@@ -18,7 +19,12 @@ export function Modal({ title, onClose, children, footer, closeDisabled = false 
       titleId={titleId}
       onClose={onClose}
       closeDisabled={closeDisabled}
-      panelClassName="surface-elevated flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden"
+      backdropClassName={sidePanel
+        ? 'fixed inset-0 z-50 flex justify-end overflow-y-auto bg-black/55'
+        : undefined}
+      panelClassName={sidePanel
+        ? 'surface-elevated flex h-full max-h-[100dvh] w-full max-w-xl flex-col overflow-hidden rounded-none sm:rounded-l-2xl'
+        : 'surface-elevated flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden'}
     >
         <div className="flex items-center justify-between px-5 pb-2 pt-5 sm:px-6">
           <h2 id={titleId} className="text-lg font-semibold">{title}</h2>

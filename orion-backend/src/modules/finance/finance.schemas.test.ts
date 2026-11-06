@@ -31,6 +31,21 @@ describe("finance input schemas", () => {
     expect(financeAggregatesQuerySchema.safeParse({ period: "week" }).success).toBe(false);
   });
 
+  it("requires a valid inclusive date range for custom aggregate periods", () => {
+    expect(financeAggregatesQuerySchema.parse({
+      period: "custom",
+      source: "income",
+      from: "2025-12-15",
+      to: "2026-01-03",
+    })).toMatchObject({ period: "custom", from: "2025-12-15", to: "2026-01-03" });
+    expect(financeAggregatesQuerySchema.safeParse({ period: "custom", from: "2026-01-01" }).success).toBe(false);
+    expect(financeAggregatesQuerySchema.safeParse({
+      period: "custom",
+      from: "2026-02-01",
+      to: "2026-01-31",
+    }).success).toBe(false);
+  });
+
   it("locks the aggregate endpoint envelope and response shape", () => {
     const response = {
       success: true,

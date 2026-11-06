@@ -1,4 +1,5 @@
 import ExcelJS from "exceljs";
+import * as XLSX from "@e965/xlsx";
 import { describe, expect, it } from "vitest";
 import { parseFinanceWorkbook, removeInFileDuplicates } from "./finance.xlsx.js";
 
@@ -21,7 +22,7 @@ const header = [
   "Oficina",
 ];
 
-describe("finance xlsx parser", () => {
+describe("finance spreadsheet parser", () => {
   it("detects a header after metadata and parses Spanish dates and decimal commas", async () => {
     const buffer = await workbookBuffer([
       ["Extracto bancario · generado el 01/06/2026"],
@@ -44,6 +45,40 @@ describe("finance xlsx parser", () => {
       officeCode: "0042",
     });
     expect(result.dateRange).toEqual({ from: "2026-05-24", to: "2026-05-24" });
+  });
+
+  it("parses legacy .xls workbooks", async () => {
+    const workbook = XLSX.utils.book_new();
+    const worksheet = XLSX.utils.aoa_to_sheet([
+      ["Extracto bancario"],
+      [],
+      header,
+      [
+        (Date.parse("2026-05-24T00:00:00.000Z") - Date.UTC(1899, 11, 30)) / 86_400_000,
+        (Date.parse("2026-05-25T00:00:00.000Z") - Date.UTC(1899, 11, 30)) / 86_400_000,
+        "COMPRA",
+        -13,
+        "EUR",
+        1250.4,
+        "EUR",
+        "M-101",
+        "0042",
+      ],
+    ]);
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Extracto");
+    const buffer = XLSX.write(workbook, { type: "buffer", bookType: "biff8" });
+
+    const result = await parseFinanceWorkbook(buffer);
+    expect(result.totalRows).toBe(1);
+    expect(result.errors).toEqual([]);
+    expect(result.transactions[0]).toMatchObject({
+      operationDate: new Date("2026-05-24T00:00:00.000Z"),
+      valueDate: new Date("2026-05-25T00:00:00.000Z"),
+      amount: "-13.00",
+      currency: "EUR",
+      balanceAfter: "1250.40",
+      bankMovementId: "M-101",
+    });
   });
 
   it("assigns repeated Divisa columns by their proximity to amount and balance", async () => {

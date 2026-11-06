@@ -262,8 +262,23 @@ function utcDate(year: number, month: number, day = 1) {
   return new Date(Date.UTC(year, month - 1, day));
 }
 
-export function getFinanceAggregateDateRange(period: FinanceAggregatesQuery["period"], now: Date) {
+export function getFinanceAggregateDateRange(
+  period: FinanceAggregatesQuery["period"],
+  now: Date,
+  customRange?: Pick<FinanceAggregatesQuery, "from" | "to">,
+) {
   const { year, month, day } = madridDate(now);
+  if (period === "custom") {
+    if (!customRange?.from || !customRange.to) {
+      throw new Error("Custom finance aggregate periods require start and end dates.");
+    }
+    const [startYear, startMonth, startDay] = customRange.from.split("-").map(Number);
+    const [endYear, endMonth, endDay] = customRange.to.split("-").map(Number);
+    return {
+      start: utcDate(startYear!, startMonth!, startDay!),
+      end: utcDate(endYear!, endMonth!, endDay! + 1),
+    };
+  }
   const start = period === "month"
     ? utcDate(year, month)
     : period === "3m"
@@ -329,14 +344,25 @@ export async function getFinanceAggregates(
   });
   const currency = latest?.currency ?? null;
   const { year, month, day } = madridDate(now);
-  const { start: periodStart, end: periodEnd } = getFinanceAggregateDateRange(query.period, now);
+  const { start: periodStart, end: periodEnd } = getFinanceAggregateDateRange(query.period, now, query);
   const where = Prisma.sql`
     "userId" = ${userId}
     ${currency ? Prisma.sql`AND currency = ${currency}` : Prisma.empty}
     ${periodStart ? Prisma.sql`AND "operationDate" >= ${periodStart}` : Prisma.empty}
     AND "operationDate" < ${periodEnd}
   `;
-  const dailyStart = query.period === "all" ? utcDate(year, month, day - 399) : periodStart;
+  const customDailyStart = query.period === "custom" && periodStart
+    ? utcDate(
+      periodEnd.getUTCFullYear(),
+      periodEnd.getUTCMonth() + 1,
+      periodEnd.getUTCDate() - 400,
+    )
+    : undefined;
+  const dailyStart = query.period === "all"
+    ? utcDate(year, month, day - 399)
+    : customDailyStart && periodStart
+      ? new Date(Math.max(customDailyStart.getTime(), periodStart.getTime()))
+      : periodStart;
   const dailyWhere = dailyStart
     ? Prisma.sql`${where} AND "operationDate" >= ${dailyStart}`
     : where;
@@ -521,7 +547,7 @@ export async function getFinanceAggregates(
     const monthKey = date.toISOString().slice(0, 7);
     return monthlyTrendMap.get(monthKey) ?? { month: monthKey, income: 0, salary: 0, expenses: 0, savings: 0, net: 0 };
   });
-  const monthlySeries = query.period === "all"
+  const monthlySeries = query.period === "all" || query.period === "custom"
     ? monthlyRows
     : Array.from({ length: query.period === "month" ? 1 : query.period === "3m" ? 3 : 12 }, (_, index) => {
       const monthDate = utcDate(year, month - (query.period === "month" ? 0 : query.period === "3m" ? 2 : 11) + index);

@@ -99,6 +99,44 @@ function startOfLocalDate(year: number, month: number, day: number, timeZone: st
   return candidate;
 }
 
+function parseLocalDate(localDate: string): { year: number; month: number; day: number } {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate)) {
+    throw new RangeError(`Invalid local date: ${localDate}`);
+  }
+  const date = new Date(`${localDate}T00:00:00.000Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== localDate) {
+    throw new RangeError(`Invalid local date: ${localDate}`);
+  }
+  return {
+    year: date.getUTCFullYear(),
+    month: date.getUTCMonth() + 1,
+    day: date.getUTCDate(),
+  };
+}
+
+/** Resolves the first instant of the requested local date in an IANA zone. */
+export function startOfLocalDateInTimezone(localDate: string, timeZone: string): Date {
+  const { year, month, day } = parseLocalDate(localDate);
+  const start = startOfLocalDate(year, month, day, timeZone);
+  const actual = localDateParts(start, timeZone);
+  if (actual.year !== year || actual.month !== month || actual.day !== day) {
+    throw new RangeError(`Local date ${localDate} does not exist in ${timeZone}`);
+  }
+  return start;
+}
+
+/** Resolves midnight at the beginning of the date following the requested date. */
+export function startOfNextLocalDateInTimezone(localDate: string, timeZone: string): Date {
+  const { year, month, day } = parseLocalDate(localDate);
+  const nextDate = new Date(Date.UTC(year, month - 1, day + 1));
+  const nextLocalDate = [
+    nextDate.getUTCFullYear().toString().padStart(4, "0"),
+    (nextDate.getUTCMonth() + 1).toString().padStart(2, "0"),
+    nextDate.getUTCDate().toString().padStart(2, "0"),
+  ].join("-");
+  return startOfLocalDateInTimezone(nextLocalDate, timeZone);
+}
+
 export function localDateTimeToInstant(
   localDate: string,
   localTime: string,

@@ -7,6 +7,11 @@ import { localDateTimeToIso, mapRemoteTask } from './workspaceMapping';
 const now = () => new Date().toISOString();
 const apiPriority = (priority: Task['priority']) => priority.toLocaleUpperCase() as 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
 
+function dateOffset(date: string, days: number) {
+  const [year, month, day] = date.split('-').map(Number);
+  return new Date(Date.UTC(year!, month! - 1, day! + days)).toISOString().slice(0, 10);
+}
+
 function mapTask(id: string, fn: (task: Task) => Task) {
   const db = getDb();
   commit({ ...db, tasks: db.tasks.map((task) => (task.id === id ? fn(task) : task)) });
@@ -14,7 +19,14 @@ function mapTask(id: string, fn: (task: Task) => Task) {
 
 function taskPayload(task: NewTaskInput, timezone: string) {
   const dueAt = localDateTimeToIso(task.dueDate, task.dueTime ?? (task.dueDate ? '00:00' : null), timezone);
-  const endAt = localDateTimeToIso(task.dueDate, task.dueEndTime, timezone);
+  const endDate = task.dueDate && task.dueTime && task.dueEndTime && task.dueEndTime <= task.dueTime
+    ? dateOffset(task.dueDate, 1)
+    : task.dueDate;
+  const endAt = task.dueEndTime
+    ? localDateTimeToIso(endDate, task.dueEndTime, timezone)
+    : task.dueTime && dueAt && task.estimateMin
+      ? new Date(new Date(dueAt).getTime() + task.estimateMin * 60_000).toISOString()
+      : null;
   return {
     title: task.title,
     description: task.description,
@@ -127,6 +139,40 @@ export const taskService = {
         mapTask(id, () => updateLocalFromRemote(remote, current));
       } else {
         mapTask(id, (task) => ({ ...task, ...partial, updatedAt: now() }));
+      }
+    });
+  },
+
+  reschedule(id: string, schedule: Pick<NewTaskInput, 'dueDate' | 'dueTime' | 'dueEndTime' | 'estimateMin'>) {
+    return mutate(async () => {
+      const original = getDb().tasks.find((task) => task.id === id);
+      if (!original) return;
+      const optimistic: Task = {
+        ...original,
+        ...schedule,
+        updatedAt: new Date(Math.max(Date.now(), Date.parse(original.updatedAt) + 1)).toISOString(),
+      };
+      const replaceIfCurrent = (expected: Task, next: Task) => {
+        const db = getDb();
+        if (!db.tasks.some((task) => task === expected)) return false;
+        commit({
+          ...db,
+          tasks: db.tasks.map((task) => task === expected ? next : task),
+        });
+        return true;
+      };
+
+      if (!replaceIfCurrent(original, optimistic)) return;
+      try {
+        if (authApi.hasTokens()) {
+          await ensureRemote(original);
+          if (!getDb().tasks.includes(optimistic)) return;
+          const remote = await authApi.updateTask(id, taskPayload(optimistic, authApi.timezone()));
+          replaceIfCurrent(optimistic, updateLocalFromRemote(remote, optimistic));
+        }
+      } catch (error) {
+        replaceIfCurrent(optimistic, original);
+        throw error;
       }
     });
   },

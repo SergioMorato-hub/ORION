@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -57,6 +57,12 @@ function formatMonth(month: string) {
   return new Intl.DateTimeFormat('es-ES', { month: 'short', timeZone: 'UTC' }).format(new Date(`${month}-01T00:00:00Z`));
 }
 
+function previousDate(value: string) {
+  const date = new Date(`${value}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
 function ChartTable({
   headers,
   rows,
@@ -96,6 +102,7 @@ export function FinanceVisualizations({
   period,
   source,
   onPeriodChange,
+  onCustomRangeChange,
   onSourceChange,
   onCategoryClick,
   loading,
@@ -108,18 +115,31 @@ export function FinanceVisualizations({
   loading: boolean;
   error: string | null;
   onPeriodChange: (period: FinancePeriod) => void;
+  onCustomRangeChange: (range: { from: string; to: string }) => void;
   onSourceChange: (source: FinanceIncomeSource) => void;
   onCategoryClick: (category: string) => void;
   onRetry: () => void;
 }) {
   const [tables, setTables] = useState<Record<string, boolean>>({});
   const [expandedOthers, setExpandedOthers] = useState(false);
+  const [customRangeMode, setCustomRangeMode] = useState<'month' | 'range'>('month');
+  const [rangeFromDraft, setRangeFromDraft] = useState('');
+  const [rangeToDraft, setRangeToDraft] = useState('');
   const toggleTable = (key: string) => setTables((current) => ({ ...current, [key]: !current[key] }));
+
+  useEffect(() => {
+    if (!data?.range.from) return;
+    setRangeFromDraft(data.range.from);
+    setRangeToDraft(previousDate(data.range.to));
+  }, [data?.range.from, data?.range.to]);
 
   if (error) return <section aria-label="Visualizaciones financieras" className="surface min-w-0 p-5"><p role="alert" className="text-sm text-[var(--err)]">No se pudieron cargar las visualizaciones: {error}</p><button type="button" onClick={onRetry} className="mt-2 text-xs text-[var(--accent)] underline">Reintentar</button></section>;
   if (loading || !data) return <section aria-label="Visualizaciones financieras" className="surface min-w-0 p-5"><p role="status" className="text-sm text-[var(--text-dim)]">Cargando agregados financieros…</p></section>;
   const { currency } = data;
-  const periodLabel: Record<FinancePeriod, string> = { month: 'Este mes', '3m': '3 meses', '12m': '12 meses', all: 'Todo' };
+  const periodLabel: Record<FinancePeriod, string> = { month: 'Este mes', '3m': '3 meses', '12m': '12 meses', all: 'Todo', custom: 'Personalizado' };
+  const selectedPeriodLabel = period === 'custom' && data.range.from
+    ? `${data.range.from} — ${previousDate(data.range.to)}`
+    : periodLabel[period];
   const flowCategories = data.flow.categories;
   const maxFlow = Math.max(data.flow.income, data.flow.destinations, 1);
   const rowHeight = 28;
@@ -141,7 +161,7 @@ export function FinanceVisualizations({
     monthLabel: `${formatMonth(item.month)}${item.current ? ' · en curso' : ''}`,
   }));
   const monthlyCategoryKeys = [...new Set(data.monthlyCategories.flatMap((item) => Object.keys(item).filter((key) => key !== 'month')))].slice(0, 8);
-  const monthlySavingsRates = data.monthlyTrend.map((item) => ({
+  const monthlySavingsRates = data.monthly.map((item) => ({
     month: item.month,
     rate: item.salary > 0 ? ((item.salary - item.expenses - item.savings) / item.salary) * 100 : 0,
   }));
@@ -161,8 +181,11 @@ export function FinanceVisualizations({
   ]);
   const dailyMax = Math.max(...data.daily.map((item) => item.amount), 1);
   const dayMap = new Map(data.daily.map((item) => [item.date, item.amount]));
-  const from = data.range.from ? new Date(`${data.range.from}T00:00:00Z`) : data.daily[0] ? new Date(`${data.daily[0].date}T00:00:00Z`) : data.monthly[0] ? new Date(`${data.monthly[0].month}-01T00:00:00Z`) : new Date();
+  const rangeStart = data.range.from ? new Date(`${data.range.from}T00:00:00Z`) : data.daily[0] ? new Date(`${data.daily[0].date}T00:00:00Z`) : data.monthly[0] ? new Date(`${data.monthly[0].month}-01T00:00:00Z`) : new Date();
   const to = new Date(`${data.range.to}T00:00:00Z`);
+  const calendarLimit = new Date(to);
+  calendarLimit.setUTCDate(calendarLimit.getUTCDate() - 400);
+  const from = period === 'custom' && rangeStart < calendarLimit ? calendarLimit : rangeStart;
   const calendarDays: Array<{ date: string; amount: number }> = [];
   for (const date = new Date(from); date < to && calendarDays.length < 400; date.setUTCDate(date.getUTCDate() + 1)) {
     const key = date.toISOString().slice(0, 10);
@@ -185,6 +208,48 @@ export function FinanceVisualizations({
           <select id="finance-period" value={period} onChange={(event) => onPeriodChange(event.target.value as FinancePeriod)} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--text)]">
             {(Object.keys(periodLabel) as FinancePeriod[]).map((key) => <option key={key} value={key}>{periodLabel[key]}</option>)}
           </select>
+          {period === 'custom' && <>
+            <label className="sr-only" htmlFor="finance-custom-mode">Tipo de periodo personalizado</label>
+            <select id="finance-custom-mode" value={customRangeMode} onChange={(event) => setCustomRangeMode(event.target.value as 'month' | 'range')} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--text)]">
+              <option value="month">Elegir mes</option>
+              <option value="range">Elegir intervalo</option>
+            </select>
+            {customRangeMode === 'month' ? (
+              <label className="sr-only" htmlFor="finance-custom-month">Mes de las gráficas</label>
+            ) : null}
+            {customRangeMode === 'month' ? (
+              <input
+                id="finance-custom-month"
+                type="month"
+                aria-label="Mes de las gráficas"
+                value={data.range.from?.slice(0, 7) ?? ''}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (!value) return;
+                  const [year, month] = value.split('-').map(Number);
+                  const from = `${value}-01`;
+                  const to = new Date(Date.UTC(year!, month!, 0)).toISOString().slice(0, 10);
+                  onCustomRangeChange({ from, to });
+                }}
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--text)]"
+              />
+            ) : (
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="grid gap-1 text-[10px] text-[var(--text-dim)]">Desde
+                  <input type="date" value={rangeFromDraft} max={rangeToDraft || undefined} onChange={(event) => setRangeFromDraft(event.target.value)} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-xs text-[var(--text)]" />
+                </label>
+                <label className="grid gap-1 text-[10px] text-[var(--text-dim)]">Hasta
+                  <input type="date" value={rangeToDraft} min={rangeFromDraft || undefined} onChange={(event) => setRangeToDraft(event.target.value)} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-xs text-[var(--text)]" />
+                </label>
+                <button
+                  type="button"
+                  disabled={!rangeFromDraft || !rangeToDraft || rangeFromDraft > rangeToDraft}
+                  onClick={() => onCustomRangeChange({ from: rangeFromDraft, to: rangeToDraft })}
+                  className="rounded-lg bg-[var(--accent-dim)] px-3 py-2 text-xs text-[var(--accent)] disabled:opacity-50"
+                >Aplicar</button>
+              </div>
+            )}
+          </>}
           <label className="sr-only" htmlFor="finance-source">Origen de ingresos</label>
           <select id="finance-source" value={source} onChange={(event) => onSourceChange(event.target.value as FinanceIncomeSource)} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--text)]">
             <option value="salary">Sueldo (Nómina / Ingresos)</option>
@@ -197,7 +262,7 @@ export function FinanceVisualizations({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h3 className="font-medium">¿A dónde fue tu sueldo?</h3>
-            <p className="mt-1 text-xs text-[var(--text-dim)]">Flujos del periodo · {periodLabel[period]} · {currency ?? 'sin divisa'}</p>
+            <p className="mt-1 text-xs text-[var(--text-dim)]">Flujos del periodo · {selectedPeriodLabel} · {currency ?? 'sin divisa'}</p>
           </div>
           <TableToggle open={Boolean(tables.flow)} onClick={() => toggleTable('flow')} />
         </div>
@@ -273,7 +338,7 @@ export function FinanceVisualizations({
         </article>
 
         <article className="surface min-w-0 p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">Tus categorías concentran el gasto</h3><p className="mt-1 text-xs text-[var(--text-dim)]">{periodLabel[period]} · {formatCurrency(categoryTotal, currency)}</p></div><TableToggle open={Boolean(tables.categories)} onClick={() => toggleTable('categories')} /></div>
+          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">Tus categorías concentran el gasto</h3><p className="mt-1 text-xs text-[var(--text-dim)]">{selectedPeriodLabel} · {formatCurrency(categoryTotal, currency)}</p></div><TableToggle open={Boolean(tables.categories)} onClick={() => toggleTable('categories')} /></div>
           {categoryRows.length ? <ul className="mt-4 space-y-2">
             {(expandedOthers ? data.categoryDetails : topCategories).map((item) => <li key={item.category} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
               <button type="button" onClick={() => item.category === 'Otras' ? setExpandedOthers(true) : onCategoryClick(item.category)} className="flex min-w-0 items-center gap-2 text-left text-xs hover:underline">
@@ -289,7 +354,7 @@ export function FinanceVisualizations({
         </article>
 
         <article className="surface min-w-0 p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">Ingresos y gastos a lo largo del tiempo</h3><p className="mt-1 text-xs text-[var(--text-dim)]">{periodLabel[period]} · el mes actual está en curso</p></div><TableToggle open={Boolean(tables.monthly)} onClick={() => toggleTable('monthly')} /></div>
+          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">Ingresos y gastos a lo largo del tiempo</h3><p className="mt-1 text-xs text-[var(--text-dim)]">{selectedPeriodLabel} · el mes actual está en curso cuando corresponda</p></div><TableToggle open={Boolean(tables.monthly)} onClick={() => toggleTable('monthly')} /></div>
           {monthlyRows.length ? <div className="mt-3 h-56 min-w-0">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={monthlyRows} margin={{ top: 8, right: 4, left: -20, bottom: 0 }}>
@@ -309,7 +374,7 @@ export function FinanceVisualizations({
 
       <div className="grid min-w-0 gap-4 xl:grid-cols-2">
         <article className="surface min-w-0 p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">El gasto diario revela tus rachas</h3><p className="mt-1 text-xs text-[var(--text-dim)]">Calendario · {periodLabel[period]}</p></div><TableToggle open={Boolean(tables.daily)} onClick={() => toggleTable('daily')} /></div>
+          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">El gasto diario revela tus rachas</h3><p className="mt-1 text-xs text-[var(--text-dim)]">Calendario · {selectedPeriodLabel}</p></div><TableToggle open={Boolean(tables.daily)} onClick={() => toggleTable('daily')} /></div>
           {calendarDays.length ? <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(18px,1fr))] gap-1">
             {calendarDays.map((item) => {
               const alpha = item.amount ? 0.18 + (item.amount / dailyMax) * 0.72 : 0.05;
@@ -320,7 +385,7 @@ export function FinanceVisualizations({
         </article>
 
         <article className="surface min-w-0 p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">Estos comercios concentran más cargos</h3><p className="mt-1 text-xs text-[var(--text-dim)]">Conceptos normalizados · {periodLabel[period]}</p></div><TableToggle open={Boolean(tables.concepts)} onClick={() => toggleTable('concepts')} /></div>
+          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">Estos comercios concentran más cargos</h3><p className="mt-1 text-xs text-[var(--text-dim)]">Conceptos normalizados · {selectedPeriodLabel}</p></div><TableToggle open={Boolean(tables.concepts)} onClick={() => toggleTable('concepts')} /></div>
           {data.topConcepts.length ? <ul className="mt-4 space-y-2">
             {data.topConcepts.slice(0, 8).map((item, index) => <li key={item.concept} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs">
               <span className="truncate"><span className="mr-2 font-mono text-[var(--text-faint)]">{String(index + 1).padStart(2, '0')}</span>{item.concept}</span><span className="font-mono">{formatCurrency(item.amount, currency)}</span>
@@ -332,7 +397,7 @@ export function FinanceVisualizations({
 
       <div className="grid min-w-0 gap-4 xl:grid-cols-2">
         <article className="surface min-w-0 p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">La composición del gasto cambia mes a mes</h3><p className="mt-1 text-xs text-[var(--text-dim)]">Seis categorías principales y Otras · {periodLabel[period]}</p></div><TableToggle open={Boolean(tables.monthlyCategories)} onClick={() => toggleTable('monthlyCategories')} /></div>
+          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">La composición del gasto cambia mes a mes</h3><p className="mt-1 text-xs text-[var(--text-dim)]">Seis categorías principales y Otras · {selectedPeriodLabel}</p></div><TableToggle open={Boolean(tables.monthlyCategories)} onClick={() => toggleTable('monthlyCategories')} /></div>
           {data.monthlyCategories.length ? <div className="mt-3 h-56 min-w-0">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={data.monthlyCategories} margin={{ top: 8, right: 4, left: -20, bottom: 0 }}>
@@ -348,7 +413,7 @@ export function FinanceVisualizations({
         </article>
 
         <article className="surface min-w-0 p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">Tu saldo sigue la trayectoria de tus movimientos</h3><p className="mt-1 text-xs text-[var(--text-dim)]">Saldo bancario informado · {periodLabel[period]}</p></div><TableToggle open={Boolean(tables.balance)} onClick={() => toggleTable('balance')} /></div>
+          <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">Tu saldo sigue la trayectoria de tus movimientos</h3><p className="mt-1 text-xs text-[var(--text-dim)]">Saldo bancario informado · {selectedPeriodLabel}</p></div><TableToggle open={Boolean(tables.balance)} onClick={() => toggleTable('balance')} /></div>
           {data.balanceEvolution.length ? <div className="mt-3 h-56 min-w-0">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={data.balanceEvolution} margin={{ top: 8, right: 4, left: -20, bottom: 0 }}>

@@ -1,92 +1,113 @@
 import { useState } from 'react';
+import { CalendarPlus } from 'lucide-react';
 import { useAuth } from '../app/AuthProvider';
-import { Modal } from '../components/common/Modal';
-import { CalendarView } from '../components/calendar/CalendarView';
+import { CalendarWorkspace } from '../components/calendar/CalendarWorkspace';
+import { CalendarIcsImportDialog } from '../components/calendar/CalendarIcsImportDialog';
 import { TaskForm } from '../components/tasks/TaskForm';
 import { useDb } from '../hooks/useDb';
-import { compareTasks } from '../lib/tasks';
+import { authApi } from '../services/authApi';
+import { localDateTimeToIso } from '../services/workspaceMapping';
+import { toast } from '../store/uiStore';
 import type { Task } from '../types';
+
+function dateOffset(date: string, days: number) {
+  const [year, month, day] = date.split('-').map(Number);
+  return new Date(Date.UTC(year!, month! - 1, day! + days)).toISOString().slice(0, 10);
+}
+
+async function warnAboutTaskConflict(task: Task, timezone: string) {
+  if (!task.dueDate || !task.dueTime) return;
+  try {
+    const startAt = localDateTimeToIso(task.dueDate, task.dueTime, timezone);
+    if (!startAt) return;
+    let endAt = task.dueEndTime
+      ? localDateTimeToIso(
+        task.dueEndTime <= task.dueTime ? dateOffset(task.dueDate, 1) : task.dueDate,
+        task.dueEndTime,
+        timezone,
+      )
+      : null;
+    if (!endAt && task.estimateMin) {
+      endAt = new Date(new Date(startAt).getTime() + task.estimateMin * 60_000).toISOString();
+    }
+    if (!endAt) return;
+    const from = localDateTimeToIso(dateOffset(task.dueDate, -1), '00:00', timezone);
+    const to = localDateTimeToIso(dateOffset(task.dueDate, 2), '00:00', timezone);
+    if (!from || !to) return;
+    const result = await authApi.listCalendarConflicts(from, to);
+    const conflict = result.conflicts.find((item) =>
+      (item.first.kind === 'task' && item.first.id === task.id) ||
+      (item.second.kind === 'task' && item.second.id === task.id),
+    );
+    if (conflict) {
+      const taskIsFirst = conflict.first.kind === 'task' && conflict.first.id === task.id;
+      const partner = taskIsFirst ? conflict.second.title : conflict.first.title;
+      toast(`Aviso: «${task.title}» se solapa con «${partner}».`, 'info');
+    }
+  } catch (error) {
+    toast(error instanceof Error ? error.message : 'No se pudieron comprobar los conflictos.', 'error');
+  }
+}
 
 export function CalendarPage() {
   const { tasks, projects } = useDb();
   const { user } = useAuth();
   const timezone = user?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const [month, setMonth] = useState(() => {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: 'numeric',
-    }).formatToParts(new Date()).reduce<Record<string, string>>((result, part) => {
-      if (part.type !== 'literal') result[part.type] = part.value;
-      return result;
-    }, {});
-    return new Date(Number(parts.year), Number(parts.month) - 1, 1);
-  });
-  const [editing, setEditing] = useState<{ task?: Task; date?: string } | null>(null);
-  const [inspectingDate, setInspectingDate] = useState<string | null>(null);
-  const inspectedTasks = tasks
-    .filter((task) => task.dueDate === inspectingDate && task.status !== 'archived')
-    .sort(compareTasks);
-  const inspectedDateLabel = inspectingDate
-    ? new Intl.DateTimeFormat('es-ES', { timeZone: timezone, dateStyle: 'full' })
-      .format(new Date(`${inspectingDate}T12:00:00`))
-    : '';
+  const [editing, setEditing] = useState<{ task?: Task; date?: string; time?: string; endTime?: string } | null>(null);
+  const [icsImportOpen, setIcsImportOpen] = useState(false);
+  const [eventRefreshKey, setEventRefreshKey] = useState(0);
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="text-2xl font-semibold tracking-tight">Agenda</h1>
-        <p className="text-sm text-zinc-500 dark:text-zinc-400">Selecciona un día para programar una tarea o una tarea para editarla.</p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Agenda</h1>
+          <p className="text-sm text-zinc-500 dark:text-zinc-400">Tu tiempo, organizado por día, semana, mes o agenda.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setIcsImportOpen(true)}
+          aria-label="Importar un calendario ICS a la agenda ORION"
+          className="group inline-flex items-center gap-3 rounded-xl border border-[var(--accent-glow)] bg-[var(--accent-dim)] px-3 py-2 text-left shadow-sm transition-colors hover:border-[var(--accent)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]"
+        >
+          <span className="grid size-9 place-items-center rounded-lg bg-[var(--accent)] text-[var(--bg)] transition-transform group-hover:scale-105 motion-reduce:transition-none">
+            <CalendarPlus size={18} aria-hidden="true" />
+          </span>
+          <span className="flex flex-col">
+            <span className="text-sm font-semibold leading-tight text-[var(--text)]">Importar calendario</span>
+            <span className="mt-0.5 text-[0.68rem] font-medium tracking-wide text-[var(--text-muted)]">ARCHIVO .ICS</span>
+          </span>
+        </button>
       </header>
 
-      <CalendarView
-        month={month}
+      <CalendarWorkspace
         tasks={tasks}
+        projects={projects}
         timezone={timezone}
-        onMonthChange={setMonth}
-        onDayClick={(date) => setEditing({ date })}
-        onOverflowClick={setInspectingDate}
+        eventRefreshKey={eventRefreshKey}
+        onCreateTask={(date, time, endTime) => setEditing({ date, time, endTime })}
         onTaskClick={(task) => setEditing({ task })}
+        onEditTask={(task) => setEditing({ task })}
       />
 
-      {inspectingDate && (
-        <Modal title={inspectedDateLabel} onClose={() => setInspectingDate(null)}>
-          <ul className="space-y-2">
-            {inspectedTasks.map((task) => (
-              <li key={task.id}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInspectingDate(null);
-                    setEditing({ task });
-                  }}
-                  className="w-full rounded-xl border border-zinc-200 p-3 text-left transition hover:border-indigo-400 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/60"
-                >
-                  <span className="flex items-start justify-between gap-3">
-                    <span>
-                      <span className={`block font-medium ${task.status === 'completed' ? 'text-zinc-500 line-through' : ''}`}>
-                        {task.title}
-                      </span>
-                      <span className="mt-1 block text-xs text-zinc-500">
-                        {task.dueTime ? `${task.dueTime}${task.dueEndTime ? `–${task.dueEndTime}` : ''}` : 'Todo el día'}
-                        {task.projectId && projects.find((project) => project.id === task.projectId)
-                          ? ` · ${projects.find((project) => project.id === task.projectId)?.name}`
-                          : ''}
-                      </span>
-                    </span>
-                    <span className="shrink-0 text-xs text-zinc-500">
-                      {task.status === 'completed' ? 'Completada' : task.priority === 'urgent' ? 'Urgente' : task.priority === 'high' ? 'Prioritaria' : 'Pendiente'}
-                    </span>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </Modal>
+      {icsImportOpen && (
+        <CalendarIcsImportDialog
+          userId={user?.id ?? ''}
+          onClose={() => setIcsImportOpen(false)}
+          onImported={() => setEventRefreshKey((key) => key + 1)}
+        />
       )}
 
       {editing && (
-        <TaskForm task={editing.task} initialDate={editing.date} onClose={() => setEditing(null)} />
+        <TaskForm
+          task={editing.task}
+          initialDate={editing.date}
+          initialTime={editing.time}
+          initialEndTime={editing.endTime}
+          sidePanel={Boolean(editing.task)}
+          onSaved={(task) => { void warnAboutTaskConflict(task, timezone); }}
+          onClose={() => setEditing(null)}
+        />
       )}
     </div>
   );

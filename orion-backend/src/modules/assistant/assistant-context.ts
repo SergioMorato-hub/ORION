@@ -72,6 +72,7 @@ export type AssistantUserSnapshot = {
       }>;
     };
     budgets?: Array<{ category: string; currency: string; limit: number; spent: number; remaining: number }>;
+    budgetsNote?: string;
     historyMonths?: number;
     note?: string;
   } | null;
@@ -83,6 +84,7 @@ type ContextDelegate = Pick<
 >;
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1_000;
+const MAX_ASSISTANT_FINANCE_BUDGETS = 20;
 export type AssistantContextNeeds = {
   tasks?: boolean;
   openTasks?: boolean;
@@ -273,13 +275,21 @@ export async function buildAssistantContext(
       }) : Promise.resolve([]),
       needs.finance ? database.financeBudget.findMany({
         where: { userId },
+        orderBy: [{ category: "asc" }, { currency: "asc" }],
+        take: MAX_ASSISTANT_FINANCE_BUDGETS + 1,
         select: { category: true, currency: true, monthlyLimit: true },
       }) : Promise.resolve([]),
     ]);
+  const budgetsTruncated = financeBudgets.length > MAX_ASSISTANT_FINANCE_BUDGETS;
   const finance = needs.finance
     ? financeRows.length > 5_000
       ? { available: false, note: "El periodo contiene demasiados movimientos para resumirlos con seguridad." }
-      : buildFinanceContext(financeRows, financeBudgets, now)
+      : buildFinanceContext(
+          financeRows,
+          financeBudgets.slice(0, MAX_ASSISTANT_FINANCE_BUDGETS),
+          now,
+          budgetsTruncated,
+        )
     : undefined;
   const preferences = preferenceRows.map((preference) => {
     const schema = assistantPreferenceSchemas[preference.key as AssistantPreferenceKey];
@@ -355,7 +365,11 @@ function buildFinanceContext(
   rows: Array<{ operationDate: Date; amount: Prisma.Decimal; currency: string; category: string | null }>,
   budgets: Array<{ category: string; currency: string; monthlyLimit: Prisma.Decimal }>,
   now: Date,
+  budgetsTruncated: boolean,
 ) {
+  const budgetNote = budgetsTruncated
+    ? "El contexto incluye solo los 20 primeros presupuestos; la lista puede estar incompleta."
+    : undefined;
   const currentStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
   const currentDayEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
   const budgetProgress = budgets.map((budget) => {
@@ -365,12 +379,18 @@ function buildFinanceContext(
     const limit = budget.monthlyLimit.toNumber();
     return { category: budget.category, currency: budget.currency, limit, spent, remaining: limit - spent };
   });
-  if (!rows.length) return { available: false, note: "No hay movimientos financieros importados.", budgets: budgetProgress };
+  if (!rows.length) return {
+    available: false,
+    note: "No hay movimientos financieros importados.",
+    budgets: budgetProgress,
+    ...(budgetNote ? { budgetsNote: budgetNote } : {}),
+  };
   const currencies = new Set(rows.map((row) => row.currency));
   if (currencies.size !== 1) return {
     available: false,
     note: "Hay varias divisas; no se agregaron importes entre monedas.",
     budgets: budgetProgress,
+    ...(budgetNote ? { budgetsNote: budgetNote } : {}),
   };
   const previousStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
   const previousMonthDays = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).getUTCDate();
@@ -426,6 +446,7 @@ function buildFinanceContext(
     categorySpending: [...categories].map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount - a.amount).slice(0, 5),
     categoryComparison,
     budgets: budgetProgress,
+    ...(budgetNote ? { budgetsNote: budgetNote } : {}),
     historyMonths: coveredMonths,
   };
 }

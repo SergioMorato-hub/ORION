@@ -87,6 +87,15 @@ describe("correctTransactionCategory", () => {
         expect(localMonthChange.end.toISOString()).toBe("2026-04-02T00:00:00.000Z");
       });
 
+      it("includes both selected dates in a custom range", () => {
+        const range = getFinanceAggregateDateRange("custom", new Date("2026-05-10T12:00:00.000Z"), {
+          from: "2025-12-15",
+          to: "2026-01-03",
+        });
+        expect(range.start?.toISOString()).toBe("2025-12-15T00:00:00.000Z");
+        expect(range.end.toISOString()).toBe("2026-01-04T00:00:00.000Z");
+      });
+
       it("returns a stable, zero-valued aggregate contract when the user has no transactions", async () => {
         const result = await getFinanceAggregates("user-1", { period: "month", source: "salary" }, new Date("2026-05-10T12:00:00.000Z"));
         expect(result).toMatchObject({

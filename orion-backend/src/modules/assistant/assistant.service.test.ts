@@ -9,6 +9,7 @@ import {
 import { runAdaptiveAssistantCycle } from "./adaptive-cycle.js";
 import {
   assistantTools,
+  interpretMessage,
   limitConversationHistory,
   needsTaskReferenceContext,
   parseAssistantIntent,
@@ -77,6 +78,224 @@ describe("assistant core", () => {
 
     expect(intent).toEqual({ type: "list_today_tasks", input: {} });
     expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it("encamina consultas de conflictos y huecos libres a herramientas de calendario", () => {
+    expect(selectAssistantTools("¿Tengo solapes esta semana?").map((tool) => tool.name))
+      .toContain("get_calendar_conflicts");
+    expect(selectAssistantTools("¿Cuándo tengo un hueco de 2 horas?").map((tool) => tool.name))
+      .toContain("find_free_slot");
+    expect(selectAssistantTools("Mueve Preparar informe al próximo hueco libre").map((tool) => tool.name))
+      .toContain("reschedule_task_to_next_free_slot");
+  });
+
+  it("valida duración de huecos antes de consultar disponibilidad", () => {
+    const tools = selectAssistantTools("¿Cuándo tengo un hueco de 2 horas?");
+    expect(parseAssistantIntent({
+      type: "tool_call",
+      name: "find_free_slot",
+      input: { durationMinutes: 120 },
+    }, tools)).toEqual({
+      type: "find_free_slot",
+      input: { durationMinutes: 120 },
+    });
+    expect(() => parseAssistantIntent({
+      type: "tool_call",
+      name: "find_free_slot",
+      input: { durationMinutes: 0 },
+    }, tools)).toThrow();
+  });
+
+  it("convierte la duración explícita de dos horas a 120 minutos antes de consultar al calendario", async () => {
+    const complete = vi.fn().mockResolvedValue({
+      type: "tool_call",
+      name: "find_free_slot",
+      input: { durationMinutes: 60 },
+    });
+
+    await expect(interpretMessage("¿Cuándo tengo un hueco de 2 horas?", { complete }))
+      .resolves.toEqual({
+        type: "find_free_slot",
+        input: { durationMinutes: 120 },
+      });
+  });
+
+  it("responde sobre los solapes consultando eventos y tareas persistidos del usuario", async () => {
+    const tx = {
+      user: { findUnique: vi.fn().mockResolvedValue({ timezone: "Europe/Madrid" }) },
+      calendarEvent: {
+        findMany: vi.fn().mockResolvedValue([{
+          id: "event-1",
+          title: "Reunión",
+          startAt: new Date("2026-11-02T09:00:00.000Z"),
+          endAt: new Date("2026-11-02T10:00:00.000Z"),
+        }]),
+      },
+      task: {
+        findMany: vi.fn().mockResolvedValue([{
+          id: "task-1",
+          title: "Preparar informe",
+          dueAt: new Date("2026-11-02T09:30:00.000Z"),
+          endAt: new Date("2026-11-02T10:30:00.000Z"),
+          estimatedDuration: null,
+        }]),
+      },
+    } as unknown as Prisma.TransactionClient;
+
+    const result = await executeAssistantIntent(
+      tx,
+      "user-1",
+      { type: "get_calendar_conflicts", input: { period: "week" } },
+      new Date("2026-11-03T10:00:00.000Z"),
+    );
+
+    expect(result.response).toContain("1 solape");
+    expect(result.response).toContain("Reunión");
+    expect(result.response).toContain("Preparar informe");
+    expect(tx.task.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ userId: "user-1", status: { in: ["TODO", "IN_PROGRESS"] } }),
+    }));
+  });
+
+  it("busca el primer hueco con la duración pedida después de descontar eventos y tareas", async () => {
+    const tx = {
+      user: { findUnique: vi.fn().mockResolvedValue({ timezone: "Europe/Madrid" }) },
+      availabilityRule: {
+        findMany: vi.fn().mockResolvedValue([{
+          dayOfWeek: 1,
+          startTime: "09:00",
+          endTime: "17:00",
+          type: "working",
+        }]),
+      },
+      calendarEvent: {
+        findMany: vi.fn().mockResolvedValue([{
+          id: "event-1",
+          title: "Reunión",
+          startAt: new Date("2026-11-02T08:00:00.000Z"),
+          endAt: new Date("2026-11-02T09:00:00.000Z"),
+        }]),
+      },
+      task: {
+        findMany: vi.fn().mockResolvedValue([{
+          id: "task-1",
+          title: "Preparar informe",
+          dueAt: new Date("2026-11-02T09:00:00.000Z"),
+          endAt: new Date("2026-11-02T09:30:00.000Z"),
+          estimatedDuration: null,
+        }]),
+      },
+    } as unknown as Prisma.TransactionClient;
+
+    const result = await executeAssistantIntent(
+      tx,
+      "user-1",
+      { type: "find_free_slot", input: { durationMinutes: 60 } },
+      new Date("2026-11-02T07:00:00.000Z"),
+    );
+
+    expect(result.response).toContain("10:30–11:30");
+    expect(tx.availabilityRule.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ userId: "user-1", dayOfWeek: { in: expect.any(Array) } }),
+    }));
+  });
+
+  it("no ofrece huecos dentro de un evento de día completo", async () => {
+    const allDayEvent = {
+      id: "all-day-event",
+      title: "Festivo",
+      startAt: new Date("2026-11-01T23:00:00.000Z"),
+      endAt: new Date("2026-11-02T23:00:00.000Z"),
+    };
+    const tx = {
+      user: { findUnique: vi.fn().mockResolvedValue({ timezone: "Europe/Madrid" }) },
+      availabilityRule: {
+        findMany: vi.fn().mockResolvedValue([{
+          dayOfWeek: 1,
+          startTime: "09:00",
+          endTime: "17:00",
+          type: "working",
+        }]),
+      },
+      calendarEvent: {
+        findMany: vi.fn().mockImplementation((args: { where: { allDay?: boolean } }) =>
+          args.where.allDay === false ? [] : [allDayEvent]),
+      },
+      task: { findMany: vi.fn().mockResolvedValue([]) },
+    } as unknown as Prisma.TransactionClient;
+
+    const result = await executeAssistantIntent(
+      tx,
+      "user-1",
+      { type: "find_free_slot", input: { durationMinutes: 60 } },
+      new Date("2026-11-02T07:00:00.000Z"),
+    );
+
+    expect(result.response).toContain("9 de noviembre");
+  });
+
+  it("mueve una tarea al hueco libre usando la duración persistida y una escritura compare-and-swap", async () => {
+    const task = {
+      id: "task-1",
+      title: "Preparar informe",
+      dueAt: new Date("2026-11-02T07:30:00.000Z"),
+      endAt: new Date("2026-11-02T08:30:00.000Z"),
+      estimatedDuration: 60,
+      status: "TODO",
+      updatedAt: new Date("2026-11-01T10:00:00.000Z"),
+    };
+    const taskFindMany = vi.fn()
+      .mockResolvedValueOnce([task])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{
+        ...task,
+        dueAt: new Date("2026-11-02T08:30:00.000Z"),
+        endAt: new Date("2026-11-02T09:30:00.000Z"),
+      }]);
+    const taskUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const taskFindFirst = vi.fn().mockResolvedValue({
+      dueAt: new Date("2026-11-02T08:30:00.000Z"),
+      endAt: new Date("2026-11-02T09:30:00.000Z"),
+    });
+    const tx = {
+      user: { findUnique: vi.fn().mockResolvedValue({ timezone: "Europe/Madrid" }) },
+      availabilityRule: {
+        findMany: vi.fn().mockResolvedValue([{
+          dayOfWeek: 1,
+          startTime: "09:00",
+          endTime: "17:00",
+          type: "working",
+        }]),
+      },
+      calendarEvent: { findMany: vi.fn().mockResolvedValue([]) },
+      task: { findMany: taskFindMany, findFirst: taskFindFirst, updateMany: taskUpdateMany },
+    } as unknown as Prisma.TransactionClient;
+
+    const result = await executeAndVerifyAssistantIntent(
+      tx,
+      "user-1",
+      { type: "reschedule_task_to_next_free_slot", input: { taskTitle: task.title } },
+      new Date("2026-11-02T07:00:00.000Z"),
+    );
+
+    expect(result.response).toContain("He movido «Preparar informe»");
+    expect(result.response).toContain("09:30–10:30");
+    expect(taskUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        id: "task-1",
+        userId: "user-1",
+        updatedAt: task.updatedAt,
+      }),
+      data: {
+        dueAt: new Date("2026-11-02T08:30:00.000Z"),
+        endAt: new Date("2026-11-02T09:30:00.000Z"),
+      },
+    }));
+    expect(result.scheduleEvidence).toEqual([{
+      taskId: "task-1",
+      dueAt: new Date("2026-11-02T08:30:00.000Z"),
+      endAt: new Date("2026-11-02T09:30:00.000Z"),
+    }]);
   });
 
   it("deja que el modelo responda conversacionalmente a un saludo", async () => {

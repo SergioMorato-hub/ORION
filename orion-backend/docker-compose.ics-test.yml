@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: orion_ics_test
+      POSTGRES_PASSWORD: ${ICS_TEST_POSTGRES_PASSWORD:?Set a temporary ICS_TEST_POSTGRES_PASSWORD}
+      POSTGRES_DB: orion_ics_test
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - orion_ics_test_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orion_ics_test -d orion_ics_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  orion_ics_test_data:
+    name: orion_ics_test_data

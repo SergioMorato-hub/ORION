@@ -76,7 +76,7 @@ export interface FinanceSummary {
   dailyAverageExpense: number;
 }
 
-export type FinancePeriod = 'month' | '3m' | '12m' | 'all';
+export type FinancePeriod = 'month' | '3m' | '12m' | 'all' | 'custom';
 export type FinanceIncomeSource = 'salary' | 'income';
 
 export interface FinanceAggregates {
@@ -134,8 +134,14 @@ export const financeApi = {
   transactions: (filters: FinanceTransactionFilters) =>
     apiRequest<FinanceTransactionsResponse>(`/api/finance/transactions?${queryString(filters)}`),
   summary: () => apiRequest<FinanceSummary>('/api/finance/summary'),
-  aggregates: (period: FinancePeriod, source: FinanceIncomeSource) =>
-    apiRequest<FinanceAggregates>(`/api/finance/aggregates?period=${period}&source=${source}`),
+  aggregates: (period: FinancePeriod, source: FinanceIncomeSource, range?: { from: string; to: string }) => {
+    const params = new URLSearchParams({ period, source });
+    if (range) {
+      params.set('from', range.from);
+      params.set('to', range.to);
+    }
+    return apiRequest<FinanceAggregates>(`/api/finance/aggregates?${params.toString()}`);
+  },
   insights: () => apiRequest<FinanceInsights>('/api/finance/insights'),
   budgets: () => apiRequest<FinanceBudget[]>('/api/finance/budgets'),
   setBudget: (input: { category: string; currency: string; monthlyLimit: number }) =>

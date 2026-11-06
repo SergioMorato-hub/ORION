@@ -172,4 +172,30 @@ describe("buildAssistantContext", () => {
       note: "Hay varias divisas; no se agregaron importes entre monedas.",
     });
   });
+
+  it("limita los presupuestos enviados a Pepper e indica si la lista puede estar incompleta", async () => {
+    const now = new Date("2026-10-18T12:00:00.000Z");
+    const budgets = Array.from({ length: 22 }, (_, index) => ({
+      category: `Categoría ${String(index + 1).padStart(2, "0")}`,
+      currency: "EUR",
+      monthlyLimit: { toNumber: () => 100 },
+    }));
+    const database = {
+      user: { findUnique: vi.fn().mockResolvedValue({ name: "Sergio", timezone: "Europe/Madrid" }) },
+      financeTransaction: { findMany: vi.fn().mockResolvedValue([
+        { operationDate: new Date("2026-10-03T00:00:00.000Z"), amount: { toNumber: () => -20 }, currency: "EUR", category: "Alimentación" },
+      ]) },
+      financeBudget: { findMany: vi.fn().mockResolvedValue(budgets) },
+    } as never;
+
+    const context = await buildAssistantContext(database, "user-1", now, { finance: true });
+
+    expect((database as { financeBudget: { findMany: ReturnType<typeof vi.fn> } }).financeBudget.findMany)
+      .toHaveBeenCalledWith(expect.objectContaining({
+        orderBy: [{ category: "asc" }, { currency: "asc" }],
+        take: 21,
+      }));
+    expect(context.finance?.budgets).toHaveLength(20);
+    expect(context.finance?.budgetsNote).toMatch(/20 primeros presupuestos/);
+  });
 });

@@ -207,7 +207,6 @@ export const assistantRoutes: FastifyPluginAsyncZod = async (app) => {
 
     const executionStartedAt = performance.now();
     let events: AssistantDomainEvent[] = [];
-    let response: string;
     let toolExecutionMs = 0;
     let messagePersistenceMs = 0;
     let activeConversationId: string;
@@ -278,7 +277,7 @@ export const assistantRoutes: FastifyPluginAsyncZod = async (app) => {
       }, "Assistant adaptive step failed"),
       turnStartedAt,
     );
-    response = cycle.response;
+    const response = cycle.response;
     events = cycle.events as AssistantDomainEvent[];
     toolExecutionMs = Math.round(performance.now() - toolStartedAt);
 

@@ -17,7 +17,15 @@ import {
   updateTaskInTransaction,
 } from "@/modules/tasks/tasks.service.js";
 import { createRecurringTaskInTransaction } from "@/modules/tasks/recurring-tasks.service.js";
-import { ValidationError } from "@/shared/errors/app-error.js";
+import { ConflictError, ValidationError } from "@/shared/errors/app-error.js";
+import {
+  conflictSummary,
+  findNextFreeCalendarSlot,
+  formatCalendarSlot,
+  getCalendarConflictsForPeriod,
+} from "./calendar-assistant.service.js";
+import { taskCalendarEndAt } from "@/shared/calendar/calendar-domain.js";
+import { startOfLocalDateInTimezone } from "@/shared/datetime/timezone.js";
 
 export type AssistantDomainEvent =
   | { name: "task.created"; data: { taskId: string; title: string } }
@@ -31,6 +39,7 @@ type AssistantExecutionResult = {
   createdTask?: { id: string; title: string };
   events?: AssistantDomainEvent[];
   writeEvidence?: Array<{ entity: "project" | "habit"; id: string; name: string }>;
+  scheduleEvidence?: Array<{ taskId: string; dueAt: Date; endAt: Date }>;
 };
 
 export async function interpretAssistantMessage(
@@ -86,13 +95,15 @@ export async function executeAssistantIntent(
     const results = [];
     const events: AssistantDomainEvent[] = [];
     const writeEvidence: NonNullable<AssistantExecutionResult["writeEvidence"]> = [];
+    const scheduleEvidence: NonNullable<AssistantExecutionResult["scheduleEvidence"]> = [];
     for (const step of intent.input.steps) {
-    const result = await executeAssistantIntent(tx, userId, step, now, originalMessage);
-    results.push(result.response);
-    events.push(...(result.events ?? []));
-    writeEvidence.push(...(result.writeEvidence ?? []));
+      const result = await executeAssistantIntent(tx, userId, step, now, originalMessage);
+      results.push(result.response);
+      events.push(...(result.events ?? []));
+      writeEvidence.push(...(result.writeEvidence ?? []));
+      scheduleEvidence.push(...(result.scheduleEvidence ?? []));
     }
-    return { response: results.join("\n"), events, writeEvidence };
+    return { response: results.join("\n"), events, writeEvidence, scheduleEvidence };
   }
 
   if (intent.type === "create_task") {
@@ -113,6 +124,128 @@ export async function executeAssistantIntent(
 
   const user = await tx.user.findUnique({ where: { id: userId }, select: { timezone: true } });
   if (!user) throw new Error("Telegram account is not linked to an active user");
+
+  if (intent.type === "get_calendar_conflicts") {
+    const period = intent.input.period ?? "week";
+    const result = await getCalendarConflictsForPeriod(
+      tx,
+      userId,
+      now,
+      user.timezone,
+      period,
+      intent.input.date,
+    );
+    if (!result.conflicts.length) {
+      return { response: period === "week" ? "No hay solapes esta semana." : "No hay solapes ese día." };
+    }
+    const lines = conflictSummary(result.conflicts, user.timezone);
+    const periodLabel = period === "week"
+      ? `la semana del ${new Intl.DateTimeFormat("es-ES", {
+        timeZone: user.timezone,
+        dateStyle: "long",
+      }).format(result.from)}`
+      : new Intl.DateTimeFormat("es-ES", {
+        timeZone: user.timezone,
+        dateStyle: "long",
+      }).format(result.from);
+    return {
+      response: `He encontrado ${result.conflicts.length} ${result.conflicts.length === 1 ? "solape" : "solapes"} en ${periodLabel}:\n${lines.join("\n")}${result.conflicts.length > lines.length ? `\n… y ${result.conflicts.length - lines.length} más.` : ""}`,
+    };
+  }
+
+  if (intent.type === "find_free_slot") {
+    const todayDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: user.timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+    const requestedDate = intent.input.date ?? todayDate;
+    if (requestedDate < todayDate) {
+      return { response: "Esa fecha ya pasó. Indica hoy o una fecha futura para buscar disponibilidad." };
+    }
+    const dayStart = startOfLocalDateInTimezone(requestedDate, user.timezone);
+    const from = requestedDate === todayDate && now > dayStart ? now : dayStart;
+    const result = await findNextFreeCalendarSlot(
+      tx,
+      userId,
+      user.timezone,
+      from,
+      intent.input.durationMinutes,
+    );
+    if (!result.hasWorkingHours) {
+      return { response: "No encuentro horario de trabajo configurado en los próximos 14 días. Configúralo primero en disponibilidad." };
+    }
+    if (!result.slot) {
+      return { response: `No encuentro un hueco de ${intent.input.durationMinutes} minutos en los próximos 14 días con el horario configurado.` };
+    }
+    return { response: `El primer hueco disponible de ${intent.input.durationMinutes} minutos es ${formatCalendarSlot(result.slot, user.timezone)}.` };
+  }
+
+  if (intent.type === "reschedule_task_to_next_free_slot") {
+    const matches = await tx.task.findMany({
+      where: {
+        userId,
+        title: intent.input.taskTitle,
+        status: { in: ["TODO", "IN_PROGRESS"] },
+      },
+      take: 2,
+      select: {
+        id: true,
+        title: true,
+        dueAt: true,
+        endAt: true,
+        estimatedDuration: true,
+        status: true,
+        updatedAt: true,
+      },
+    });
+    if (!matches.length) return { response: `No encuentro la tarea pendiente «${intent.input.taskTitle}».` };
+    if (matches.length > 1) return { response: "Hay varias tareas con ese título. ¿Puedes indicar cuál quieres mover?" };
+    const task = matches[0]!;
+    const existingEndAt = taskCalendarEndAt(task);
+    const durationMinutes = task.dueAt && existingEndAt
+      ? Math.round((existingEndAt.getTime() - task.dueAt.getTime()) / 60_000)
+      : task.estimatedDuration;
+    if (!durationMinutes || durationMinutes < 1 || durationMinutes > 1440) {
+      return { response: `«${task.title}» no tiene una duración programada. Indícame cuánto dura antes de moverla.` };
+    }
+    const from = task.dueAt && existingEndAt && existingEndAt > now ? existingEndAt : now;
+    const result = await findNextFreeCalendarSlot(
+      tx,
+      userId,
+      user.timezone,
+      from,
+      durationMinutes,
+      task.id,
+    );
+    if (!result.hasWorkingHours) {
+      return { response: "No puedo moverla: no hay horario de trabajo configurado en los próximos 14 días." };
+    }
+    if (!result.slot) {
+      return { response: `No encuentro un hueco de ${durationMinutes} minutos para «${task.title}» en los próximos 14 días.` };
+    }
+    const updated = await tx.task.updateMany({
+      where: {
+        id: task.id,
+        userId,
+        status: task.status,
+        dueAt: task.dueAt,
+        endAt: task.endAt,
+        estimatedDuration: task.estimatedDuration,
+        updatedAt: task.updatedAt,
+      },
+      data: { dueAt: result.slot.startAt, endAt: result.slot.endAt },
+    });
+    if (updated.count !== 1) {
+      throw new ConflictError("TASK_MODIFIED", "La tarea cambió en otro dispositivo. Actualiza el calendario e inténtalo de nuevo.");
+    }
+    return {
+      response: `He movido «${task.title}» al próximo hueco libre: ${formatCalendarSlot(result.slot, user.timezone)}.`,
+      events: [{ name: "task.updated", data: { taskId: task.id } }],
+      scheduleEvidence: [{ taskId: task.id, dueAt: result.slot.startAt, endAt: result.slot.endAt }],
+    };
+  }
 
   if (intent.type === "create_recurring_task") {
     if (intent.input.timezone !== user.timezone) {
@@ -518,6 +651,17 @@ export async function executeAndVerifyAssistantIntent(
       : await tx.habit.findFirst({ where: { id: evidence.id, userId }, select: { id: true, name: true } });
     if (!persisted || persisted.name !== evidence.name) {
       throw new Error(`${evidence.entity} write could not be verified`);
+    }
+  }
+
+  for (const evidence of result.scheduleEvidence ?? []) {
+    const persisted = await tx.task.findFirst({
+      where: { id: evidence.taskId, userId },
+      select: { dueAt: true, endAt: true },
+    });
+    if (!persisted || persisted.dueAt?.getTime() !== evidence.dueAt.getTime() ||
+      persisted.endAt?.getTime() !== evidence.endAt.getTime()) {
+      throw new Error("Task rescheduling could not be verified");
     }
   }
 

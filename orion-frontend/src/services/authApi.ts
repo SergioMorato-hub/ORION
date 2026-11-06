@@ -80,6 +80,106 @@ export interface RemoteTask {
   subtasks: Array<{ id: string; title: string; done: boolean }>;
 }
 
+export interface CalendarResource {
+  id: string;
+  userId: string;
+  provider: 'internal' | 'google' | 'outlook' | 'apple';
+  name: string;
+}
+
+export interface CalendarEventResource {
+  id: string;
+  calendarId: string;
+  title: string;
+  startAt: string;
+  endAt: string;
+  allDay: boolean;
+  description?: string | null;
+  location?: string | null;
+  importSourceId?: string | null;
+}
+
+export type CalendarEventUpdate = Partial<Pick<
+  CalendarEventResource,
+  'title' | 'startAt' | 'endAt' | 'allDay' | 'description' | 'location'
+>>;
+
+export interface CalendarConflictResource {
+  first: {
+    id: string;
+    title: string;
+    startAt: string;
+    endAt: string;
+    kind: 'task' | 'event';
+  };
+  second: {
+    id: string;
+    title: string;
+    startAt: string;
+    endAt: string;
+    kind: 'task' | 'event';
+  };
+}
+
+export interface IcsImportIssue {
+  externalUid: string | null;
+  reason: string;
+}
+
+export interface IcsEventPreview {
+  externalUid: string;
+  recurrenceKey: string;
+  recurrenceId: string | null;
+  sequence: number;
+  lastModified: string | null;
+  title: string;
+  description: string | null;
+  location: string | null;
+  startAt: string;
+  endAt: string;
+  allDay: boolean;
+  rrule: string | null;
+  status: 'confirmed' | 'cancelled';
+  contentHash: string;
+}
+
+export interface IcsImportSummary {
+  created: number;
+  updated: number;
+  unchanged: number;
+  stale: number;
+  disappeared: number;
+  possibleDuplicates: number;
+}
+
+export interface IcsImportPreview {
+  source: { name: string; calendarName: string };
+  range: { from: string; to: string; timezone: string };
+  errors: IcsImportIssue[];
+  warnings: IcsImportIssue[];
+  summary: IcsImportSummary;
+  eventsToCreate: IcsEventPreview[];
+  eventsToUpdate: IcsEventPreview[];
+  unchanged: IcsEventPreview[];
+  stale: IcsEventPreview[];
+  disappeared: IcsEventPreview[];
+  possibleDuplicates: Array<{ incomingUid: string; existingEventId: string; title: string }>;
+  localEditConflicts: Array<{ externalUid: string; recurrenceKey: string; fields: string[] }>;
+}
+
+export interface IcsImportResult {
+  importSourceId: string;
+  summary: IcsImportSummary;
+  localEditConflicts: Array<{ externalUid: string; recurrenceKey: string; fields: string[] }>;
+}
+
+export interface IcsUndoResult {
+  removed: number;
+  restored: number;
+  skipped: number;
+  skippedEventIds: string[];
+}
+
 export type RecurringTaskInput = {
   idempotencyKey?: string;
   title: string;
@@ -274,6 +374,56 @@ export const authApi = {
   me: () => request<AuthUser>('/api/me'),
   workspace: () => request<WorkspaceSnapshot>('/api/me/workspace'),
   timezone: () => currentTimezone,
+  listCalendars: () => request<CalendarResource[]>('/api/calendar/calendars'),
+  getOrCreatePersonalCalendar: async (userId: string) => {
+    const calendars = await request<CalendarResource[]>('/api/calendar/calendars');
+    const personal = calendars.find((calendar) =>
+      calendar.provider === 'internal' && calendar.name.trim().toLocaleLowerCase() === 'personal',
+    );
+    const primary = personal
+      ?? calendars.find((calendar) => calendar.provider === 'internal')
+      ?? calendars[0];
+    if (primary) return primary;
+    return request<CalendarResource>('/api/calendar/calendars', {
+      method: 'POST',
+      body: JSON.stringify({ id: `orion-personal-${userId}`, name: 'Personal' }),
+    });
+  },
+  listCalendarEvents: (from: string, to: string) => request<CalendarEventResource[]>(
+    `/api/calendar/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+  ),
+  listCalendarConflicts: (from: string, to: string) => request<{
+    from: string;
+    to: string;
+    conflicts: CalendarConflictResource[];
+    conflictCount: number;
+  }>(`/api/calendar/conflicts?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+  previewCalendarIcsImport: (calendarId: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<IcsImportPreview>(
+      `/api/calendar/calendars/${encodeURIComponent(calendarId)}/import/preview`,
+      { method: 'POST', body: form },
+    );
+  },
+  confirmCalendarIcsImport: (calendarId: string, file: File, idempotencyKey: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<IcsImportResult>(
+      `/api/calendar/calendars/${encodeURIComponent(calendarId)}/import`,
+      { method: 'POST', body: form, headers: { 'Idempotency-Key': idempotencyKey } },
+    );
+  },
+  undoCalendarIcsImport: (calendarId: string, idempotencyKey: string) =>
+    request<IcsUndoResult>(
+      `/api/calendar/calendars/${encodeURIComponent(calendarId)}/import/${encodeURIComponent(idempotencyKey)}/undo`,
+      { method: 'POST' },
+    ),
+  updateCalendarEvent: (id: string, input: CalendarEventUpdate) =>
+    request<CalendarEventResource>(`/api/calendar/events/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
   setUser: (user: AuthUser | null) => {
     if (user?.timezone) currentTimezone = user.timezone;
   },

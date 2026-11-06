@@ -496,8 +496,8 @@ export async function processTelegramInbound(inboundId: string) {
         throw new Error(`Telegram inbound "${current.id}" is not claimed for processing`);
       }
 
-      let events: AssistantDomainEvent[] = adaptiveExecution?.events ?? [];
-      let content = adaptiveExecution?.response ?? responseText ?? "No he podido procesar ese mensaje.";
+      const events: AssistantDomainEvent[] = adaptiveExecution?.events ?? [];
+      const content = adaptiveExecution?.response ?? responseText ?? "No he podido procesar ese mensaje.";
       if (intent) {
         if (!userId) throw new Error("Assistant intent has no linked user");
         await persistPendingAssistantOperation(
