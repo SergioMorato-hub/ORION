@@ -1,10 +1,11 @@
-name: momentum-backend
+name: orion
 
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
+      # Keep the existing database identity; renaming it requires a data migration.
       POSTGRES_USER: momentum
       POSTGRES_PASSWORD: momentum
       POSTGRES_DB: momentum
@@ -47,6 +48,7 @@ services:
 
   api:
     build: .
+    pull_policy: build
     command: ["sh", "-c", "npx prisma migrate deploy && node dist/server.js"]
     restart: unless-stopped
     environment:
@@ -91,6 +93,7 @@ services:
 
   worker:
     build: .
+    pull_policy: build
     restart: unless-stopped
     command: ["node", "dist/workers/index.js"]
     environment:
@@ -129,6 +132,7 @@ services:
     build:
       context: ../orion-frontend
       dockerfile: Dockerfile
+    pull_policy: build
     restart: unless-stopped
     ports:
       - "127.0.0.1:5173:80"
@@ -144,5 +148,11 @@ services:
 
 volumes:
   postgres_data:
+    name: momentum-backend_postgres_data
+    external: true
   redis_data:
+    name: momentum-backend_redis_data
+    external: true
   ollama_models:
+    name: momentum-backend_ollama_models
+    external: true

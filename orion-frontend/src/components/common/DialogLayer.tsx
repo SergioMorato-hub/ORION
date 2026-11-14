@@ -15,7 +15,7 @@ export function DialogLayer({
   onClose,
   closeDisabled = false,
   children,
-  backdropClassName = 'fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/55 px-3 py-4 backdrop-blur-sm sm:px-4',
+  backdropClassName = 'fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[var(--overlay)] px-3 py-4 backdrop-blur-sm sm:px-4',
   panelClassName,
 }: Props) {
   const dialogRef = useRef<HTMLDivElement>(null);

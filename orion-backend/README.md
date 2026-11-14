@@ -19,6 +19,9 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 node -e "console.log(require('node:crypto').randomBytes(48).toString('base64'))"
 # Pega cada resultado en JWT_ACCESS_SECRET y JWT_REFRESH_SECRET de .env.
 # Configura también LAN_BIND_IP y, si usarás Telegram, TELEGRAM_BOT_TOKEN.
+docker volume create momentum-backend_postgres_data
+docker volume create momentum-backend_redis_data
+docker volume create momentum-backend_ollama_models
 docker compose up --build -d
 docker compose ps
 ```
@@ -29,8 +32,19 @@ la columna `PROCESSOR` debe mostrar `100% GPU` (o una combinación GPU/CPU). Si
 Docker Desktop no puede asignar la GPU, revisa la compatibilidad de GPU de WSL 2
 y el controlador NVIDIA de Windows antes de iniciar los servicios.
 
-El proyecto de Compose conserva internamente el nombre `momentum-backend` para
-reutilizar los contenedores y volúmenes existentes después del renombrado. Los
+El proyecto de Compose se llama ahora `orion`. En la primera actualización,
+detén el proyecto anterior sin borrar sus volúmenes y arranca el nuevo:
+
+```powershell
+docker compose -p momentum-backend down
+docker compose up --build --force-recreate -d
+docker compose ps
+```
+
+No añadas `-v` a `down`: los volúmenes de PostgreSQL, Redis y Ollama mantienen
+los nombres anteriores como volúmenes externos para reutilizar los datos existentes.
+El nombre interno de la base de datos PostgreSQL también se conserva; cambiarlo
+requiere una migración de base de datos, no solo recrear el contenedor.
 
 La primera ejecución construye las imágenes y descarga PostgreSQL, Redis y
 Ollama. El modelo de Ollama se guarda por separado en un volumen persistente;
@@ -68,14 +82,20 @@ arranque normal.
 
 ## Aplicar cambios del frontend con Docker
 
-El servicio `frontend` sirve el `dist` generado al construir su imagen; editar
-archivos en `orion-frontend/src` no actualiza un contenedor ya construido.
+El servicio `frontend` sirve el `dist` compilado dentro de su imagen; editar
+archivos en `orion-frontend/src` no cambia una imagen existente. `--force-recreate`
+por sí solo recrea el contenedor con esa misma imagen; no compila el código nuevo.
 Después de cambiar el frontend, reconstruye y recrea ese servicio:
 
 ```powershell
 cd ..\orion-backend
 docker compose up --build -d frontend
 ```
+
+Los servicios construidos desde este repositorio tienen `pull_policy: build`, por
+lo que Compose vuelve a construirlos al ejecutar `up`, incluso si la imagen local
+ya existe. Se mantiene `--build` en los comandos de actualización para que la
+intención sea explícita.
 
 Espera a que `docker compose ps` muestre `frontend` como `healthy` y recarga la
 página con `Ctrl+F5`. El HTML de entrada se sirve sin caché y los recursos de

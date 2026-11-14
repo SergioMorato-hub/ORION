@@ -21,17 +21,26 @@ const DEMO_IDS = {
 async function main() {
   const passwordHash = await argon2.hash("demo-password-123", { type: argon2.argon2id });
 
-  const user = await prisma.user.upsert({
-    where: { email: "demo@momentum.app" },
-    update: {},
-    create: {
-      email: "demo@momentum.app",
-      passwordHash,
-      name: "Sergio (Demo)",
-      timezone: "Europe/Madrid",
-      locale: "es",
-    },
+  const existingOrionUser = await prisma.user.findUnique({
+    where: { email: "demo@orion.app" },
   });
+  const legacyDemoUser = existingOrionUser
+    ? null
+    : await prisma.user.findUnique({ where: { email: "demo@momentum.app" } });
+  const user = existingOrionUser ?? (legacyDemoUser
+    ? await prisma.user.update({
+        where: { id: legacyDemoUser.id },
+        data: { email: "demo@orion.app" },
+      })
+    : await prisma.user.create({
+        data: {
+          email: "demo@orion.app",
+          passwordHash,
+          name: "Sergio (Demo)",
+          timezone: "Europe/Madrid",
+          locale: "es",
+        },
+      }));
 
   const project = await prisma.project.upsert({
     where: { id: DEMO_IDS.project },

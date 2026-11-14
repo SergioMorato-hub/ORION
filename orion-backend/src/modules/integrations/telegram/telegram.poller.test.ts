@@ -13,29 +13,40 @@ function apiResponse(result: unknown) {
 function memoryRedis(onLockAttempt?: () => void) {
   let lockOwner: string | undefined;
   let offset: string | null = null;
+  let legacyOffset: string | null = null;
   const set = vi.fn(async (key: string, value: string) => {
-    if (key.endsWith(":lock")) {
+    if (key.startsWith("momentum:")) legacyOffset = value;
+    else offset = value;
+    return "OK";
+  });
+  const evalScript = vi.fn(async (script: string, _keyCount: number, ...args: string[]) => {
+    const owner = args[2];
+    if (script.includes("return \"OK\"")) {
       onLockAttempt?.();
       if (lockOwner) return null;
-      lockOwner = value;
+      lockOwner = owner;
       return "OK";
     }
-    offset = value;
-    return "OK";
+    if (script.includes("PEXPIRE")) return lockOwner === owner ? 1 : 0;
+    if (lockOwner !== owner) return 0;
+    lockOwner = undefined;
+    return 1;
   });
   return {
     redis: {
       set,
-      get: vi.fn(async () => offset),
-      eval: vi.fn(async (script: string, _keys: number, _key: string, owner: string) => {
-        if (script.includes("PEXPIRE")) return lockOwner === owner ? 1 : 0;
-        if (lockOwner !== owner) return 0;
-        lockOwner = undefined;
+      get: vi.fn(async (key: string) => key.startsWith("momentum:") ? legacyOffset : offset),
+      del: vi.fn(async (key: string) => {
+        if (key.startsWith("momentum:")) legacyOffset = null;
+        else offset = null;
         return 1;
       }),
+      eval: evalScript,
     } as unknown as Redis,
     set,
     getOffset: () => offset,
+    setLegacyOffset: (value: string) => { legacyOffset = value; },
+    getLegacyOffset: () => legacyOffset,
   };
 }
 
@@ -100,6 +111,35 @@ describe("Telegram long polling", () => {
       "getUpdates",
     ]);
     expect(request.mock.calls.some(([url]) => url.endsWith("/setWebhook"))).toBe(false);
+  });
+
+  it("migrates the previous polling offset before requesting new updates", async () => {
+    const memory = memoryRedis();
+    memory.setLegacyOffset("42");
+    const controller = new AbortController();
+    const request = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/getWebhookInfo")) return apiResponse({ url: "" });
+      if (url.endsWith("/getUpdates")) {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          offset: 42,
+          timeout: 25,
+          allowed_updates: ["message"],
+        });
+        controller.abort();
+        return apiResponse([]);
+      }
+      throw new Error("Unexpected Telegram endpoint");
+    });
+
+    await runTelegramLongPolling(controller.signal, {
+      token: "token-for-tests",
+      allowedUserIds: ["456"],
+      redis: memory.redis,
+      request: request as typeof fetch,
+    });
+
+    expect(memory.getOffset()).toBe("42");
+    expect(memory.getLegacyOffset()).toBeNull();
   });
 
   it("no continúa si Telegram todavía tiene un webhook, ni lo elimina automáticamente", async () => {

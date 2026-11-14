@@ -228,7 +228,10 @@ Compose no arranca si faltan esas claves o si se dejaron los valores de ejemplo.
 ### 3. Levantar la infraestructura
 
 ```bash
-docker compose up -d
+docker volume create momentum-backend_postgres_data
+docker volume create momentum-backend_redis_data
+docker volume create momentum-backend_ollama_models
+docker compose --env-file orion-backend/.env -f orion-backend/docker-compose.yml up -d postgres redis ollama
 ```
 
 Esto arranca PostgreSQL, Redis y, según tu configuración, Ollama.

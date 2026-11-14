@@ -2,167 +2,37 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Plus, Send, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../../app/AuthProvider';
-import { ApiError, authApi } from '../../services/authApi';
 import { OrionCore } from '../common/OrionCore';
-
-type ChatMessage = { id: string; role: 'user' | 'assistant'; content: string };
-type RetryRequest = { message: string; requestId: string; conversationId?: string };
-
-function storageKey(userId: string) {
-  return `orion:pepper:conversation:${userId}`;
-}
+import { usePepperConversation } from './PepperConversationProvider';
 
 export function AssistantChat({ onClose, embedded = false }: { onClose?: () => void; embedded?: boolean }) {
   const { user } = useAuth();
-  const [conversationId, setConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const { messages, busy, loadingHistory, error, connectionLost, retryRequest, status, coreState, elapsedSeconds, send, resetConversation } = usePepperConversation();
   const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [loadingHistory, setLoadingHistory] = useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const [connectionLost, setConnectionLost] = useState(false);
-  const [retryRequest, setRetryRequest] = useState<RetryRequest | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const sendingRef = useRef(false);
-  const historyLoadIdRef = useRef(0);
   const lastMessage = messages[messages.length - 1];
-  const status = busy
-    ? 'Procesando'
-    : loadingHistory
-      ? 'Recuperando conversación'
-      : connectionLost
-        ? 'Sin conexión'
-      : error
-        ? 'Error'
-        : lastMessage?.role === 'assistant'
-          ? 'Respuesta recibida'
-          : 'En reposo';
-  const coreState = busy || loadingHistory ? 'processing' : connectionLost ? 'disconnected' : error ? 'error' : 'idle';
-
-  useEffect(() => {
-    setConnectionLost(false);
-    if (!user) {
-      setConversationId(null);
-      setMessages([]);
-      setLoadingHistory(false);
-      return;
-    }
-    const loadId = ++historyLoadIdRef.current;
-    const storedConversationId = sessionStorage.getItem(storageKey(user.id));
-    if (!storedConversationId) {
-      setConversationId(null);
-      setMessages([]);
-      setLoadingHistory(false);
-      return () => {
-        if (historyLoadIdRef.current === loadId) historyLoadIdRef.current += 1;
-      };
-    }
-    setConversationId(storedConversationId);
-    setLoadingHistory(true);
-    void authApi.assistantMessages(storedConversationId).then((history) => {
-      if (historyLoadIdRef.current !== loadId) return;
-      setMessages(history.map((message) => ({
-        id: message.id,
-        role: message.role === 'user' ? 'user' : 'assistant',
-        content: message.content,
-      })));
-    }).catch((reason: unknown) => {
-      if (historyLoadIdRef.current !== loadId) return;
-      sessionStorage.removeItem(storageKey(user.id));
-      setConversationId(null);
-      setConnectionLost(reason instanceof TypeError);
-      setError(reason instanceof ApiError ? reason.message : 'No se pudo recuperar la conversación.');
-    }).finally(() => {
-      if (historyLoadIdRef.current === loadId) setLoadingHistory(false);
-    });
-    return () => {
-      if (historyLoadIdRef.current === loadId) historyLoadIdRef.current += 1;
-    };
-  }, [user]);
 
   useEffect(() => {
     const container = messagesContainerRef.current;
     container?.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
   }, [messages, busy]);
 
-  useEffect(() => {
-    if (!busy) {
-      setElapsedSeconds(0);
-      return;
-    }
-    const startedAt = Date.now();
-    const timer = window.setInterval(() => {
-      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1_000));
-    }, 1_000);
-    return () => window.clearInterval(timer);
-  }, [busy]);
-
-  async function send(message: string, retry?: RetryRequest) {
-    if (!user || sendingRef.current) return;
-    sendingRef.current = true;
-    const requestId = retry?.requestId ?? crypto.randomUUID();
-    const requestConversationId = retry?.conversationId
-      ?? conversationId
-      ?? (sessionStorage.getItem(storageKey(user.id)) || undefined);
-    setMessages((current) => [
-      ...current.filter((item) => item.id !== `${requestId}:error`),
-      ...(current.some((item) => item.id === requestId) ? [] : [{ id: requestId, role: 'user' as const, content: message }]),
-    ]);
-    setBusy(true);
-    setError(null);
-    setConnectionLost(false);
-    try {
-      const result = await authApi.sendAssistantMessage(message, requestId, requestConversationId);
-      setConversationId(result.conversationId);
-      sessionStorage.setItem(storageKey(user.id), result.conversationId);
-      setRetryRequest(null);
-      setMessages((current) => [...current, {
-        id: `${requestId}:response`,
-        role: 'assistant',
-        content: result.response,
-      }]);
-    } catch (reason) {
-      setConnectionLost(reason instanceof TypeError);
-      setError(reason instanceof ApiError ? reason.message : 'Pepper no pudo completar la solicitud. Puedes intentarlo de nuevo.');
-      setRetryRequest({ message, requestId, conversationId: requestConversationId });
-      setMessages((current) => [...current, {
-        id: `${requestId}:error`,
-        role: 'assistant',
-        content: 'No he podido confirmar el resultado. Puedes reintentar con seguridad.',
-      }]);
-    } finally {
-      sendingRef.current = false;
-      setBusy(false);
-    }
-  }
-
-  function submitMessage() {
+  async function submitMessage() {
     const message = input.trim();
-    if (!message || sendingRef.current) return;
-    if (loadingHistory) {
-      historyLoadIdRef.current += 1;
-      setLoadingHistory(false);
-    }
+    if (!message || busy || loadingHistory || !user) return;
     const retry = retryRequest?.message === message ? retryRequest : undefined;
     setInput('');
-    if (!retry) setRetryRequest(null);
-    void send(message, retry);
+    await send(message, retry);
   }
 
   function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    submitMessage();
+    void submitMessage();
   }
 
   function newConversation() {
-    historyLoadIdRef.current += 1;
-    if (user) sessionStorage.removeItem(storageKey(user.id));
-    setConversationId(null);
-    setMessages([]);
-    setLoadingHistory(false);
-    setError(null);
-    setConnectionLost(false);
+    resetConversation();
+    setInput('');
   }
 
   const chatPanel = (
@@ -189,7 +59,7 @@ export function AssistantChat({ onClose, embedded = false }: { onClose?: () => v
             {status}
             {busy && <span className="telemetry-glitch ml-1">{elapsedSeconds}s</span>}
           </span>
-          <button type="button" onClick={newConversation} aria-label="Nueva conversación" title="Nueva conversación" className="btn-icon">
+          <button type="button" onClick={newConversation} disabled={busy || loadingHistory} aria-label="Nueva conversación" title="Nueva conversación" className="btn-icon">
             <Plus size={16} />
           </button>
           {onClose && (
@@ -270,7 +140,7 @@ export function AssistantChat({ onClose, embedded = false }: { onClose?: () => v
           aria-label="Mensaje para Pepper"
           className="input max-h-28 min-h-[44px] flex-1 resize-y"
         />
-        <button type="submit" disabled={busy || !input.trim()} aria-label="Enviar mensaje" className="btn-primary !px-3">
+        <button type="submit" disabled={busy || loadingHistory || !input.trim()} aria-label="Enviar mensaje" className="btn-primary !px-3">
           <Send size={16} />
         </button>
       </form>

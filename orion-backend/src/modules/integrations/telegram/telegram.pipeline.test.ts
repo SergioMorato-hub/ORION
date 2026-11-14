@@ -498,9 +498,11 @@ describe("Telegram assistant pipeline", () => {
 
     expect(mocks.redis.eval).toHaveBeenCalledWith(
       expect.stringContaining('redis.call("GET", KEYS[1])'),
-      1,
+      2,
+      `orion:telegram:link:${codeDigest}`,
       `momentum:telegram:link:${codeDigest}`,
       codeDigest,
+      "orion:telegram:link:active:",
       "momentum:telegram:link:active:",
     );
     expect(mocks.prisma.externalAccount.create).toHaveBeenCalledWith({
@@ -535,10 +537,12 @@ describe("Telegram assistant pipeline", () => {
     await processTelegramInbound(expiredInbound.id);
 
     expect(mocks.redis.eval).toHaveBeenCalledWith(
-      expect.stringContaining('redis.call("DEL", KEYS[1])'),
-      1,
+      expect.stringContaining('redis.call("DEL", KEYS[1], KEYS[2])'),
+      2,
+      `orion:telegram:link:${"a".repeat(64)}`,
       `momentum:telegram:link:${"a".repeat(64)}`,
       "a".repeat(64),
+      "orion:telegram:link:active:",
       "momentum:telegram:link:active:",
     );
     expect(mocks.prisma.externalAccount.create).not.toHaveBeenCalled();

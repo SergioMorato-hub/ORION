@@ -20,7 +20,7 @@ export function HabitsToday() {
   );
 
   return (
-    <section className="card flex min-h-[288px] flex-col p-4 sm:p-5">
+    <section className="card dashboard-widget__panel flex min-h-[288px] flex-col p-4 sm:p-5">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="font-semibold">Hábitos de hoy</h2>
         <div className="flex items-center gap-3">
@@ -39,7 +39,9 @@ export function HabitsToday() {
       </div>
 
       {habits.length === 0 ? (
-        <p className="text-sm text-zinc-500">Aún no tienes hábitos.</p>
+        <div className="dashboard-widget__empty">
+          <p className="text-sm text-[var(--text-dim)]">Aún no tienes hábitos.</p>
+        </div>
       ) : (
         <ul className="flex-1 space-y-1">
           {habits.slice(0, 5).map((h) => {

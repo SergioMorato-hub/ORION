@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../../app/AuthProvider';
 import { authApi, type WorkspaceSnapshot } from '../../services/authApi';
-import { commit, getDb } from '../../services/db';
+import { commit, getDb, setWorkspaceSyncState, workspaceSyncStore } from '../../services/db';
 import { localDateTimeToIso, mapWorkspace } from '../../services/workspaceMapping';
 import { accentOf } from '../../lib/accents';
 import type { Goal, Habit, HabitLog, Project, Task } from '../../types';
@@ -154,6 +154,7 @@ export function WorkspaceSync() {
   const refresh = useCallback(async () => {
     if (!user || refreshInProgress.current) return;
     refreshInProgress.current = true;
+    if (workspaceSyncStore.getSnapshot() !== 'ready') setWorkspaceSyncState('loading');
     try {
       const snapshot = await authApi.workspace();
       const initialDb = getDb();
@@ -202,8 +203,10 @@ export function WorkspaceSync() {
         deletedHabitIds: [...deletedHabitIds].filter((id) => remoteHabitIds.has(id)),
       });
       setError(null);
+      setWorkspaceSyncState('ready');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'No se pudo sincronizar tu espacio.');
+      setWorkspaceSyncState('error');
     } finally {
       refreshInProgress.current = false;
     }

@@ -235,12 +235,20 @@ export type DashboardLayout = {
 };
 
 const API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
-const TOKEN_KEY = 'momentum:auth:v1';
+const TOKEN_KEY = 'orion:auth:v1';
+const LEGACY_TOKEN_KEY = 'momentum:auth:v1';
 let currentTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 function getTokens(): Tokens | null {
   try {
-    const raw = localStorage.getItem(TOKEN_KEY);
+    let raw = localStorage.getItem(TOKEN_KEY);
+    if (!raw) {
+      raw = localStorage.getItem(LEGACY_TOKEN_KEY);
+      if (raw) {
+        localStorage.setItem(TOKEN_KEY, raw);
+        localStorage.removeItem(LEGACY_TOKEN_KEY);
+      }
+    }
     if (!raw) return null;
     const tokens: unknown = JSON.parse(raw);
     if (
@@ -265,6 +273,7 @@ function saveTokens(tokens: Tokens) {
 
 export function clearTokens() {
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
 }
 
 function errorMessage(body: unknown, fallback: string): string {

@@ -79,15 +79,18 @@ describe("Telegram account linking routes", () => {
     expect(result.expiresAt).toBeTruthy();
     expect(JSON.stringify(mocks.redisEval.mock.calls)).not.toContain(first.code);
     expect(JSON.stringify(mocks.redisEval.mock.calls)).not.toContain(result.code);
-    expect(mocks.redisEval.mock.calls[1]?.[0]).toContain('if previous then redis.call("DEL", ARGV[3] .. previous) end');
+    expect(mocks.redisEval.mock.calls[1]?.[0]).toContain('redis.call("DEL", ARGV[4] .. previous)');
     expect(mocks.redisEval).toHaveBeenNthCalledWith(
       4,
       expect.any(String),
-      2,
+      4,
+      "orion:telegram:link:active:user-7",
+      `orion:telegram:link:${digest}`,
       "momentum:telegram:link:active:user-7",
       `momentum:telegram:link:${digest}`,
       "user-7",
       600,
+      "orion:telegram:link:",
       "momentum:telegram:link:",
       digest,
     );
@@ -96,8 +99,8 @@ describe("Telegram account linking routes", () => {
 
   it("rate-limits repeated code generation", async () => {
     let count = 0;
-    mocks.redisEval.mockImplementation((_script, keyCount) => {
-      if (keyCount === 1) return ++count;
+    mocks.redisEval.mockImplementation((script) => {
+      if (script.includes("local count")) return ++count;
       return 1;
     });
     const app = await appFor();
@@ -111,7 +114,8 @@ describe("Telegram account linking routes", () => {
     }
 
     expect(lastResponse?.statusCode).toBe(429);
-    expect(mocks.redisEval.mock.calls.filter((call) => call[1] === 2)).toHaveLength(5);
+    expect(mocks.redisEval.mock.calls.filter((call) => call[0].includes("local count"))).toHaveLength(6);
+    expect(mocks.redisEval.mock.calls.filter((call) => call[1] === 4)).toHaveLength(5);
     await app.close();
   });
 
@@ -141,7 +145,7 @@ describe("Telegram account linking routes", () => {
       where: { userId: "user-8", provider: "telegram" },
       select: { metadata: true, createdAt: true },
     });
-    expect(mocks.redisGet).toHaveBeenCalledWith("momentum:telegram:link:active:user-8");
+    expect(mocks.redisGet).toHaveBeenCalledWith("orion:telegram:link:active:user-8");
     await app.close();
   });
 
@@ -171,8 +175,10 @@ describe("Telegram account linking routes", () => {
     });
     expect(mocks.redisEval).toHaveBeenCalledWith(
       expect.any(String),
-      1,
+      2,
+      "orion:telegram:link:active:user-9",
       "momentum:telegram:link:active:user-9",
+      "orion:telegram:link:",
       "momentum:telegram:link:",
     );
     await app.close();

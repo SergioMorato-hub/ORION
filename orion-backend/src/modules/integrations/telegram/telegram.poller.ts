@@ -13,19 +13,23 @@ const REQUEST_TIMEOUT_MS = 40_000;
 const MAX_BACKOFF_MS = 60_000;
 
 const acquireLockScript = `
-return redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2], "NX")
+if redis.call("GET", KEYS[1]) or redis.call("GET", KEYS[2]) then return false end
+redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2])
+redis.call("SET", KEYS[2], ARGV[1], "PX", ARGV[2])
+return "OK"
 `;
 const renewLockScript = `
-if redis.call("GET", KEYS[1]) == ARGV[1] then
-  return redis.call("PEXPIRE", KEYS[1], ARGV[2])
+if redis.call("GET", KEYS[1]) == ARGV[1] and redis.call("GET", KEYS[2]) == ARGV[1] then
+  redis.call("PEXPIRE", KEYS[1], ARGV[2])
+  return redis.call("PEXPIRE", KEYS[2], ARGV[2])
 end
 return 0
 `;
 const releaseLockScript = `
-if redis.call("GET", KEYS[1]) == ARGV[1] then
-  return redis.call("DEL", KEYS[1])
-end
-return 0
+local released = 0
+if redis.call("GET", KEYS[1]) == ARGV[1] then released = released + redis.call("DEL", KEYS[1]) end
+if redis.call("GET", KEYS[2]) == ARGV[1] then released = released + redis.call("DEL", KEYS[2]) end
+return released
 `;
 
 const telegramApiResponseSchema = telegramUpdateSchema.array();
@@ -168,8 +172,10 @@ async function requestTelegram<T>(
 function identityKeys(token: string) {
   const botIdentity = createHash("sha256").update(token).digest("hex").slice(0, 24);
   return {
-    lock: `momentum:telegram:poller:${botIdentity}:lock`,
-    offset: `momentum:telegram:poller:${botIdentity}:offset`,
+    lock: `orion:telegram:poller:${botIdentity}:lock`,
+    legacyLock: `momentum:telegram:poller:${botIdentity}:lock`,
+    offset: `orion:telegram:poller:${botIdentity}:offset`,
+    legacyOffset: `momentum:telegram:poller:${botIdentity}:offset`,
   };
 }
 
@@ -225,7 +231,7 @@ export async function runTelegramLongPolling(
     let acquired = false;
     try {
       acquired =
-        (await redis.set(keys.lock, owner, "PX", lockTtlMs, "NX")) === "OK";
+        (await redis.eval(acquireLockScript, 2, keys.lock, keys.legacyLock, owner, lockTtlMs)) === "OK";
     } catch {
       logger.warn("Unable to acquire Telegram polling lock; will retry");
       await retryDelay(lockRetryMs, signal);
@@ -245,7 +251,7 @@ export async function runTelegramLongPolling(
       if (renewing || pollSignal.aborted) return;
       renewing = true;
       renewal = redis
-        .eval(renewLockScript, 1, keys.lock, owner, lockTtlMs)
+        .eval(renewLockScript, 2, keys.lock, keys.legacyLock, owner, lockTtlMs)
         .then((result) => {
           if (result !== 1) {
             lockLost = true;
@@ -266,7 +272,14 @@ export async function runTelegramLongPolling(
       let failures = 0;
       while (!pollSignal.aborted) {
         try {
-          const storedOffset = await redis.get(keys.offset);
+          let storedOffset = await redis.get(keys.offset);
+          if (storedOffset === null) {
+            storedOffset = await redis.get(keys.legacyOffset);
+            if (storedOffset !== null) {
+              await redis.set(keys.offset, storedOffset);
+              await redis.del(keys.legacyOffset);
+            }
+          }
           const offset = storedOffset === null ? undefined : Number(storedOffset);
           if (offset !== undefined && !Number.isSafeInteger(offset)) {
             throw new TelegramPollingError("invalid_response", "Stored Telegram polling offset is invalid");
@@ -299,6 +312,7 @@ export async function runTelegramLongPolling(
           }
           if (nextOffset !== undefined) {
             await redis.set(keys.offset, String(nextOffset));
+            await redis.del(keys.legacyOffset);
           }
           failures = 0;
           if (updates.data.length) {
@@ -339,7 +353,7 @@ export async function runTelegramLongPolling(
       clearInterval(heartbeat);
       await renewal;
       try {
-        await redis.eval(releaseLockScript, 1, keys.lock, owner);
+        await redis.eval(releaseLockScript, 2, keys.lock, keys.legacyLock, owner);
       } catch {
         logger.warn("Unable to release Telegram polling lock; it will expire automatically");
       }

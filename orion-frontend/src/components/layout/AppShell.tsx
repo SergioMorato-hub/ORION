@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Plus, Search, Sparkles, UserRound } from 'lucide-react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import { useTheme } from '../../hooks/useTheme';
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts';
 import { useAuth } from '../../app/AuthProvider';
@@ -16,7 +16,9 @@ import { ProjectForm } from '../projects/ProjectForm';
 import { GoalForm } from '../goals/GoalForm';
 import { WorkspaceSync } from '../common/WorkspaceSync';
 import { AssistantChat } from '../assistant/AssistantChat';
+import { PepperConversationProvider } from '../assistant/PepperConversationProvider';
 import { OrionCore } from '../common/OrionCore';
+import { Starfield } from '../common/Starfield';
 import { TaskForm } from '../tasks/TaskForm';
 
 type CreateKind = 'habit' | 'project' | 'goal';
@@ -30,6 +32,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [createKind, setCreateKind] = useState<CreateKind | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [entryActive, setEntryActive] = useState(() => sessionStorage.getItem('orion:dashboard-entry-seen') !== '1');
   const [now, setNow] = useState(() => new Date());
   const [systemStatus, setSystemStatus] = useState<{ ready: boolean | null; message: string | null }>({
     ready: null,
@@ -37,6 +40,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   });
   const { mode, setMode } = useTheme();
   const { user } = useAuth();
+  const location = useLocation();
+
+  useEffect(() => {
+    if (!entryActive) return;
+    sessionStorage.setItem('orion:dashboard-entry-seen', '1');
+    const timer = window.setTimeout(() => setEntryActive(false), 2_700);
+    return () => window.clearTimeout(timer);
+  }, [entryActive]);
 
   const openNewTask = useCallback(() => setQuickAddOpen(true), []);
   const openSearch = useCallback(() => setSearchOpen(true), []);
@@ -83,33 +94,50 @@ export function AppShell({ children }: { children: ReactNode }) {
   }).format(now);
 
   return (
-    <ShellContext.Provider value={{ openNewTask }}>
-      <div className="orion-atmosphere min-h-dvh antialiased">
+    <PepperConversationProvider>
+      <ShellContext.Provider value={{ openNewTask }}>
+      <div className={`orion-atmosphere min-h-dvh antialiased ${entryActive ? 'is-entering' : ''}`}>
+        <Starfield />
+        <div className="constellation-overlay" aria-hidden="true">
+          <svg viewBox="0 0 640 220" preserveAspectRatio="xMidYMid meet">
+            <path d="M52 142 L176 102 L276 120 L358 52 L470 82 L587 46" />
+            <path d="M52 142 L278 170 L358 52 L470 82 L540 168" />
+            <path d="M278 170 L470 82" />
+            <circle cx="52" cy="142" r="3.2" className="orion-star warn" />
+            <circle cx="358" cy="52" r="3.5" className="orion-star acc" />
+            <circle cx="470" cy="82" r="3.5" className="orion-star acc" />
+            <circle cx="278" cy="170" r="2.8" className="orion-star glow" />
+            <circle cx="176" cy="102" r="2.3" className="orion-star" />
+            <circle cx="276" cy="120" r="2.3" className="orion-star" />
+            <circle cx="587" cy="46" r="2.3" className="orion-star" />
+            <circle cx="540" cy="168" r="2.3" className="orion-star" />
+          </svg>
+        </div>
         <div className="atmosphere-grain" aria-hidden="true" />
 
         <div>
-          <header className="surface-elevated sticky top-0 z-30 flex min-h-[64px] items-center justify-between gap-2 rounded-none border-x-0 border-t-0 px-3 py-2 sm:px-4 md:gap-3 md:px-6">
-            <div className="flex items-center gap-2.5 md:hidden">
+          <header className="app-header surface-elevated sticky top-0 z-30">
+            <div className="app-header__mobile-brand md:hidden">
               <div className="grid h-8 w-8 place-items-center rounded-lg border border-[var(--border)] bg-[var(--accent-dim)] text-[var(--accent)]">
                 <OrionCore size={28} />
               </div>
               <span className="font-semibold tracking-[0.16em]">ORION</span>
             </div>
             <Sidebar />
-            <div className="hidden min-w-0 items-baseline gap-3 xl:flex">
-              <p className="font-mono text-lg tabular-nums tracking-wide">{time}</p>
-              <p className="truncate text-[13px] capitalize text-[var(--text-dim)]">{date}</p>
-            </div>
-            <div className="flex items-center gap-1 sm:gap-2">
+            <div className="app-header__telemetry hidden xl:flex">
+              <div className="app-header__clock">
+                <p className="font-mono text-sm tabular-nums tracking-wide">{time}</p>
+                <p className="truncate text-xs capitalize text-[var(--text-dim)]">{date}</p>
+              </div>
               <div
                 role="status"
                 aria-live="polite"
                 title={systemStatus.message ?? undefined}
-                className={`hidden shrink-0 items-center gap-2 text-xs xl:flex ${
+                className={`app-header__system-status ${
                   systemStatus.ready === true
                     ? 'text-[var(--ok)]'
                     : systemStatus.ready === false
-                      ? 'text-[var(--warn)]'
+                      ? 'text-[var(--warn-text)]'
                       : 'text-[var(--text-dim)]'
                 }`}
               >
@@ -126,46 +154,47 @@ export function AppShell({ children }: { children: ReactNode }) {
                     ? 'Sistema no disponible'
                     : 'Conectando…'}
               </div>
+            </div>
+            <div className="app-header__actions">
               <button
                 type="button"
                 onClick={() => setAssistantOpen((open) => !open)}
                 aria-label="Hablar con Pepper"
                 title="Hablar con Pepper"
-                className="grid h-8 w-8 place-items-center rounded-lg text-[var(--accent)] transition hover:bg-[var(--accent-dim)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:h-9 sm:w-9"
+                className="app-header__icon app-header__assistant"
               >
-                <Sparkles size={17} />
+                <Sparkles size={17} aria-hidden="true" />
               </button>
               <button
                 type="button"
                 onClick={openSearch}
                 aria-label="Buscar (Ctrl/Cmd + K)"
                 title="Buscar (Ctrl/Cmd + K)"
-                className="grid h-8 w-8 place-items-center rounded-lg text-[var(--text-dim)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:h-9 sm:w-9"
+                className="app-header__icon"
               >
-                <Search size={17} />
+                <Search size={17} aria-hidden="true" />
               </button>
               <NavLink
                 to="/ajustes"
                 aria-label="Cuenta y ajustes"
                 title="Cuenta y ajustes"
-                className="hidden h-9 w-9 place-items-center rounded-lg text-[var(--text-dim)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] md:grid"
+                className={({ isActive }) => `app-header__icon app-header__account ${isActive ? 'is-active' : ''}`}
               >
-                <UserRound size={17} />
+                <UserRound size={17} aria-hidden="true" />
               </NavLink>
-              <div className="hidden md:block">
+              <div className="app-header__theme">
                 <ThemeSwitcher mode={mode} onChange={setMode} />
               </div>
-              <div className="md:hidden">
-                <ThemeSwitcher mode={mode} onChange={setMode} />
-              </div>
-              <button type="button" onClick={openNewTask} className="btn-primary hidden lg:inline-flex">
-                <Plus size={16} />
+              <button type="button" onClick={openNewTask} className="app-header__add hidden lg:inline-flex">
+                <Plus size={16} aria-hidden="true" />
                 Añadir
               </button>
             </div>
           </header>
 
-          <main className="mx-auto min-w-0 w-full max-w-[1500px] px-4 pb-28 pt-4 md:px-8 md:pb-12 md:pt-6">{children}</main>
+          <main key={location.pathname} className="app-main mx-auto min-w-0 w-full max-w-[1500px] px-4 pt-4 md:px-8 md:pt-6">
+            <div className="route-enter">{children}</div>
+          </main>
         </div>
 
         <MobileNav onAdd={openNewTask} />
@@ -193,6 +222,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         <Toaster />
       </div>
-    </ShellContext.Provider>
+      </ShellContext.Provider>
+    </PepperConversationProvider>
   );
 }

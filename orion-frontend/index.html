@@ -8,13 +8,17 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>ORION · Personal Intelligence System</title>
     <script>
-      // Aplica el tema antes de pintar para evitar parpadeos
       (function () {
         try {
-          var m = localStorage.getItem('momentum:theme') || 'system';
-          var dark = m === 'dark' || (m === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-          document.documentElement.classList.toggle('dark', dark);
-          document.querySelector('meta[name="theme-color"]').setAttribute('content', dark ? '#080d18' : '#f4f5f3');
+          var stored = localStorage.getItem('orion:theme') || localStorage.getItem('momentum:theme') || 'auto';
+          var normalized = stored === 'light' ? 'day' : stored === 'dark' ? 'night' : stored === 'system' ? 'auto' : stored;
+          var theme = normalized === 'night' || (normalized === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+            ? 'night'
+            : 'day';
+          document.documentElement.setAttribute('data-theme', theme);
+          document.documentElement.classList.toggle('dark', theme === 'night');
+          document.documentElement.classList.toggle('light', theme === 'day');
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', theme === 'night' ? '#04060d' : '#fbd88f');
         } catch (e) {}
       })();
     </script>

@@ -3,9 +3,9 @@ import type { ThemeMode } from '../../hooks/useTheme';
 import { cn } from '../../lib/utils';
 
 const OPTIONS = [
-  { value: 'light', label: 'Claro', icon: Sun },
-  { value: 'dark', label: 'Oscuro', icon: Moon },
-  { value: 'system', label: 'Sistema', icon: Monitor },
+  { value: 'day', label: 'Día', icon: Sun },
+  { value: 'night', label: 'Noche', icon: Moon },
+  { value: 'auto', label: 'Automático', icon: Monitor },
 ] as const;
 
 interface Props {
@@ -15,7 +15,7 @@ interface Props {
 
 export function ThemeSwitcher({ mode, onChange }: Props) {
   return (
-    <div role="radiogroup" aria-label="Tema" className="flex rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-1">
+    <div role="radiogroup" aria-label="Tema" className="theme-switcher">
       {OPTIONS.map(({ value, label, icon: Icon }) => (
         <button
           key={value}
@@ -26,7 +26,7 @@ export function ThemeSwitcher({ mode, onChange }: Props) {
           title={label}
           onClick={() => onChange(value)}
           className={cn(
-            'grid h-7 w-7 place-items-center rounded-md transition-colors sm:w-8',
+            'theme-switcher__option',
             mode === value
               ? 'bg-[var(--accent-dim)] text-[var(--accent)] shadow-sm'
               : 'text-[var(--text-dim)] hover:text-[var(--text)]',

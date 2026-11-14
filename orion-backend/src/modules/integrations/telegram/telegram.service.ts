@@ -21,15 +21,20 @@ import {
 import { enqueueTelegramInbound } from "./telegram.queue.js";
 import type { TelegramUpdate } from "./telegram.schemas.js";
 
-const LINK_CODE_PREFIX = "momentum:telegram:link:";
-const ACTIVE_CODE_PREFIX = "momentum:telegram:link:active:";
+const LINK_CODE_PREFIX = "orion:telegram:link:";
+const ACTIVE_CODE_PREFIX = "orion:telegram:link:active:";
+const LEGACY_LINK_CODE_PREFIX = "momentum:telegram:link:";
+const LEGACY_ACTIVE_CODE_PREFIX = "momentum:telegram:link:active:";
 
 const consumeLinkCodeScript = `
 local userId = redis.call("GET", KEYS[1])
+if not userId then userId = redis.call("GET", KEYS[2]) end
 if not userId then return false end
-redis.call("DEL", KEYS[1])
+redis.call("DEL", KEYS[1], KEYS[2])
 local activeKey = ARGV[2] .. userId
+local legacyActiveKey = ARGV[3] .. userId
 if redis.call("GET", activeKey) == ARGV[1] then redis.call("DEL", activeKey) end
+if redis.call("GET", legacyActiveKey) == ARGV[1] then redis.call("DEL", legacyActiveKey) end
 return userId
 `;
 
@@ -197,10 +202,12 @@ async function resolveTelegramLink(inbound: {
 
   const userId = await redisConnection.eval(
     consumeLinkCodeScript,
-    1,
+    2,
     `${LINK_CODE_PREFIX}${code}`,
+    `${LEGACY_LINK_CODE_PREFIX}${code}`,
     code,
     ACTIVE_CODE_PREFIX,
+    LEGACY_ACTIVE_CODE_PREFIX,
   );
   if (!userId) {
     return { userId: null, response: "El código de vinculación no es válido o ha caducado." };

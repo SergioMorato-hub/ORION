@@ -1,6 +1,15 @@
 import type { Goal, Habit, HabitLog, Project, Task } from '../types';
 
-const STORAGE_KEY = 'momentum:v1';
+const STORAGE_KEY = 'orion:v1';
+const LEGACY_STORAGE_PREFIX = 'momentum:v1';
+
+function legacyStorageKey(storageKey: string): string | null {
+  if (storageKey === STORAGE_KEY) return LEGACY_STORAGE_PREFIX;
+  if (storageKey.startsWith(`${STORAGE_KEY}:`)) {
+    return `${LEGACY_STORAGE_PREFIX}${storageKey.slice(STORAGE_KEY.length)}`;
+  }
+  return null;
+}
 
 export interface Database {
   user: { name: string };
@@ -25,11 +34,13 @@ function emptyDatabase(userName = ''): Database {
 
 export function loadDb(storageKey = STORAGE_KEY, userName = ''): Database {
   try {
-    const raw = localStorage.getItem(storageKey);
+    const legacyKey = legacyStorageKey(storageKey);
+    const raw = localStorage.getItem(storageKey)
+      ?? (legacyKey ? localStorage.getItem(legacyKey) : null);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<Database>;
       const defaults = emptyDatabase(userName);
-      return {
+      const database: Database = {
         user: { name: userName || parsed.user?.name || defaults.user.name },
         projects: parsed.projects ?? defaults.projects,
         tasks: (parsed.tasks ?? defaults.tasks).map(
@@ -47,6 +58,8 @@ export function loadDb(storageKey = STORAGE_KEY, userName = ''): Database {
         deletedTaskIds: parsed.deletedTaskIds ?? [],
         deletedHabitIds: parsed.deletedHabitIds ?? [],
       };
+      if (!localStorage.getItem(storageKey)) saveDb(database, storageKey);
+      return database;
     }
   } catch {
     // Datos corruptos: se inicia un espacio vacío.

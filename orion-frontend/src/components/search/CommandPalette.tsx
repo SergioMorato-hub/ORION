@@ -71,7 +71,7 @@ export function CommandPalette({ onClose }: Props) {
     <DialogLayer
       titleId={titleId}
       onClose={onClose}
-      backdropClassName="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/55 px-3 py-[max(2rem,12vh)] backdrop-blur-sm sm:px-4"
+      backdropClassName="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[var(--overlay)] px-3 py-[max(2rem,12vh)] backdrop-blur-sm sm:px-4"
       panelClassName="surface-elevated max-h-[calc(100dvh-3rem)] w-full max-w-xl overflow-hidden"
     >
         <div className="flex items-center gap-3 border-b border-[var(--border)] px-4">

@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { ArrowDown, ArrowRight, ArrowUp, CalendarClock, Check, Circle, Clock3, Flag, GripVertical, LayoutGrid, ListTodo, Maximize2, Minimize2, Plus, RotateCcw } from 'lucide-react';
+import { ArrowDown, ArrowRight, ArrowUp, CalendarClock, Check, Circle, Clock3, Flag, GripVertical, LayoutGrid, ListTodo, LoaderCircle, Maximize2, Minimize2, Plus, RotateCcw } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../app/AuthProvider';
-import { AssistantChat } from '../components/assistant/AssistantChat';
 import { EmptyState } from '../components/common/EmptyState';
+import { PepperReactor } from '../components/common/PepperReactor';
 import { HabitsToday } from '../components/habits/HabitsToday';
 import { useOpenNewTask } from '../components/layout/AppShell';
 import { useDb } from '../hooks/useDb';
 import { useTasks } from '../hooks/useTasks';
+import { useWorkspaceSyncState } from '../hooks/useWorkspaceSyncState';
 import { compareTasks } from '../lib/tasks';
-import { ApiError, authApi, type DashboardLayout, type DashboardWidgetId } from '../services/authApi';
+import { ApiError, authApi, type CalendarEventResource, type DashboardLayout, type DashboardWidgetId } from '../services/authApi';
 import { projectProgress } from '../services/projectService';
 import { taskService } from '../services/taskService';
+import { localDateTimeToIso } from '../services/workspaceMapping';
 import { observeMutation } from '../store/uiStore';
 import type { Priority } from '../types';
 
@@ -26,7 +28,7 @@ const WIDGET_LABELS: Record<DashboardWidgetId, string> = {
   weekly: 'Observatorio semanal',
 };
 const DEFAULT_LAYOUT: DashboardLayout = {
-  order: ['pepper', 'habits', 'agenda', 'tasks', 'projects', 'priorities', 'weekly'],
+  order: ['agenda', 'pepper', 'habits', 'tasks', 'projects', 'priorities', 'weekly'],
   sizes: {
     agenda: 'normal',
     habits: 'normal',
@@ -63,11 +65,18 @@ function dateInZone(value: Date, timezone: string) {
   return date;
 }
 
+function dateOffset(date: string, offset: number) {
+  const [year, month, day] = date.split('-').map(Number);
+  const next = new Date(Date.UTC(year!, month! - 1, day! + offset));
+  return next.toISOString().slice(0, 10);
+}
+
 export function DashboardPage() {
   const { user } = useAuth();
   const openNewTask = useOpenNewTask();
-  const { projects } = useDb();
+  const { projects, habits, goals, habitLogs } = useDb();
   const tasks = useTasks();
+  const workspaceSyncState = useWorkspaceSyncState();
   const [layout, setLayout] = useState<DashboardLayout>(DEFAULT_LAYOUT);
   const [layoutLoading, setLayoutLoading] = useState(true);
   const [layoutError, setLayoutError] = useState<string | null>(null);
@@ -78,11 +87,20 @@ export function DashboardPage() {
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const layoutRevisionRef = useRef(0);
   const [now, setNow] = useState(() => new Date());
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventResource[]>([]);
+  const [calendarEventsLoading, setCalendarEventsLoading] = useState(true);
+  const [calendarEventsError, setCalendarEventsError] = useState<string | null>(null);
   const timezone = user?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const parts = dateInZone(now, timezone);
   const today = `${parts.year}-${parts.month}-${parts.day}`;
   const openTasks = tasks.filter((task) => task.status !== 'completed' && task.status !== 'archived');
   const todayTasks = tasks.filter((task) => task.dueDate === today && task.status !== 'archived').sort(compareTasks);
+  const activeHabits = habits.filter((habit) => habit.startDate <= today && habit.frequency === 'daily');
+  const activeHabitIds = new Set(activeHabits.map((habit) => habit.id));
+  const activeHabitsToday = activeHabits.length;
+  const completedHabitsToday = new Set(habitLogs
+    .filter((log) => log.date === today && activeHabitIds.has(log.habitId))
+    .map((log) => log.habitId)).size;
   const overdueCount = openTasks.filter((task) => task.dueDate !== null && task.dueDate < today).length;
   const priorities = openTasks
     .filter((task) => task.priority === 'urgent' || task.priority === 'high')
@@ -96,7 +114,7 @@ export function DashboardPage() {
     hourCycle: 'h23',
   }).format(now);
   const [hours = '0', minutes = '0'] = currentTime.split(':');
-  const nowPosition = (Number(hours) * 60 + Number(minutes)) / 1440 * 100;
+  const minuteNow = Number(hours) * 60 + Number(minutes);
   const completedPerDay = new Map<string, number>();
   for (const task of tasks) {
     if (task.status !== 'completed' || !task.completedAt) continue;
@@ -119,6 +137,43 @@ export function DashboardPage() {
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    setCalendarEventsLoading(true);
+    setCalendarEventsError(null);
+    setCalendarEvents([]);
+    if (!user) {
+      setCalendarEvents([]);
+      setCalendarEventsLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    try {
+      const from = localDateTimeToIso(today, '00:00', timezone);
+      const to = localDateTimeToIso(dateOffset(today, 1), '00:00', timezone);
+      if (!from || !to) throw new Error('No se pudo calcular el rango local de la agenda.');
+      void authApi.listCalendarEvents(from, to)
+        .then((events) => {
+          if (active) setCalendarEvents(events);
+        })
+        .catch((reason: unknown) => {
+          if (!active) return;
+          setCalendarEventsError(reason instanceof Error ? reason.message : 'No se pudieron cargar los eventos de hoy.');
+        })
+        .finally(() => {
+          if (active) setCalendarEventsLoading(false);
+        });
+    } catch (reason) {
+      setCalendarEventsError(reason instanceof Error ? reason.message : 'No se pudo calcular el día de la agenda.');
+      setCalendarEventsLoading(false);
+    }
+    return () => {
+      active = false;
+    };
+  }, [today, timezone, user?.id]);
 
   useEffect(() => {
     let active = true;
@@ -190,6 +245,141 @@ export function DashboardPage() {
   }
 
   const projectFor = (id: string | null) => projects.find((project) => project.id === id);
+  const agendaItems = [
+    ...todayTasks.map((task) => {
+      const startMinute = task.dueTime
+        ? Number(task.dueTime.slice(0, 2)) * 60 + Number(task.dueTime.slice(3, 5))
+        : null;
+      const endMinute = task.dueEndTime
+        ? Number(task.dueEndTime.slice(0, 2)) * 60 + Number(task.dueEndTime.slice(3, 5))
+        : startMinute !== null && task.estimateMin
+          ? startMinute + task.estimateMin
+          : null;
+      const active = task.status === 'in_progress' || (
+        startMinute !== null &&
+        endMinute !== null &&
+        minuteNow >= startMinute &&
+        minuteNow < (endMinute <= startMinute ? endMinute + 24 * 60 : endMinute)
+      );
+      return {
+        id: `task:${task.id}`,
+        kind: 'task' as const,
+        task,
+        title: task.title,
+        time: task.dueTime ?? 'Todo el día',
+        minute: startMinute ?? -1,
+        detail: projectFor(task.projectId)?.name ?? 'Tarea',
+        active,
+        completed: task.status === 'completed',
+        warning: task.priority === 'urgent' || task.priority === 'high' || (
+          startMinute !== null && minuteNow > startMinute && task.status !== 'completed'
+        ),
+      };
+    }),
+    ...calendarEvents.map((event) => {
+      const start = new Date(event.startAt);
+      const end = new Date(event.endAt);
+      const eventTime = event.allDay
+        ? 'Todo el día'
+        : new Intl.DateTimeFormat('es-ES', {
+          timeZone: timezone,
+          hour: '2-digit',
+          minute: '2-digit',
+          hourCycle: 'h23',
+        }).format(start);
+      const parts = event.allDay ? [] : new Intl.DateTimeFormat('en-GB', {
+        timeZone: timezone,
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).format(start).split(':');
+      return {
+        id: `event:${event.id}`,
+        kind: 'event' as const,
+        title: event.title,
+        time: eventTime,
+        minute: event.allDay ? -1 : Number(parts[0] ?? 0) * 60 + Number(parts[1] ?? 0),
+        detail: 'Evento de calendario',
+        active: !event.allDay && start.getTime() <= now.getTime() && now.getTime() < end.getTime(),
+        completed: false,
+        warning: false,
+      };
+    }),
+  ].sort((left, right) => left.minute - right.minute);
+
+  function PulseWidget() {
+    // Tareas: completadas hoy / tareas con fecha de hoy; Hábitos: hábitos diarios activos marcados hoy / activos.
+    // Objetivos: progreso actual medio respecto al objetivo (limitado al 100%); Alertas: tareas vencidas / tareas abiertas.
+    const taskRatio = todayTasks.length === 0 ? 0 : (completedCount / todayTasks.length) * 100;
+    const habitRatio = activeHabitsToday === 0 ? 0 : (completedHabitsToday / activeHabitsToday) * 100;
+    const goalRatio = goals.length === 0 ? 0 : goals.reduce(
+      (total, goal) => total + Math.min(100, (goal.current / Math.max(goal.target, 1)) * 100),
+      0,
+    ) / goals.length;
+    const alertRatio = openTasks.length === 0 ? 0 : (overdueCount / openTasks.length) * 100;
+    const emptyPulse = tasks.length === 0 && habits.length === 0 && goals.length === 0;
+
+    const metrics = [
+      { key: 'tasks', label: 'Tareas', value: `${completedCount}/${todayTasks.length}`, ratio: taskRatio, tone: 'accent' },
+      { key: 'habits', label: 'Hábitos', value: `${completedHabitsToday}/${activeHabitsToday}`, ratio: habitRatio, tone: 'indigo' },
+      { key: 'goals', label: 'Objetivos', value: `${Math.round(goalRatio)}%`, ratio: goalRatio, tone: 'ok' },
+      { key: 'alerts', label: 'Alertas', value: `${overdueCount}/${openTasks.length}`, ratio: alertRatio, tone: 'warn' },
+    ];
+
+    return (
+      <section className="card p-4 sm:p-5" data-entry="pulse">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="telemetry">Pulso</p>
+            <h2 className="mt-1 text-lg font-semibold">Estado del día</h2>
+          </div>
+          <span className="rounded-full border border-[var(--border)] px-2 py-1 text-[10px] uppercase tracking-[0.2em] text-[var(--text-dim)]">Live</span>
+        </div>
+        {workspaceSyncState === 'loading' && (
+          <p role="status" className="mb-3 flex items-center gap-2 text-sm text-[var(--text-dim)]">
+            <LoaderCircle size={14} className="animate-spin" />
+            Cargando datos reales…
+          </p>
+        )}
+        {workspaceSyncState === 'error' && (
+          <p role="status" className="mb-3 text-sm text-[var(--warn)]">
+            No se pudieron actualizar los datos. Se muestran los datos locales disponibles.
+          </p>
+        )}
+        {emptyPulse && workspaceSyncState === 'ready' && (
+          <p className="mb-3 text-sm text-[var(--text-dim)]">
+            Aún no hay datos para calcular el pulso. Al registrar tareas, hábitos u objetivos, aparecerán aquí.
+          </p>
+        )}
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4" data-entry="meters">
+          {metrics.map((metric) => (
+            <div key={metric.key} className="flex min-h-[164px] flex-col items-center justify-between rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3 text-center">
+              <svg viewBox="0 0 80 80" className="h-20 w-20 -rotate-90" role="img" aria-label={`${metric.label}: ${metric.value}`}>
+                <circle cx="40" cy="40" r="34" fill="none" stroke="rgb(var(--text-rgb) / 0.12)" strokeWidth="6" />
+                <circle
+                  className="pulse-ring-progress"
+                  cx="40"
+                  cy="40"
+                  r="34"
+                  fill="none"
+                  stroke={metric.tone === 'accent' ? 'var(--accent)' : metric.tone === 'indigo' ? 'var(--accent-indigo)' : metric.tone === 'ok' ? 'var(--ok)' : 'var(--warn)'}
+                  strokeWidth="6"
+                  strokeLinecap="round"
+                  strokeDasharray={213.6}
+                  strokeDashoffset={213.6 - (213.6 * Math.max(0, Math.min(100, metric.ratio))) / 100}
+                />
+              </svg>
+              <div>
+                <p className="text-xs uppercase tracking-[0.22em] text-[var(--text-dim)]">{metric.label}</p>
+                <p className="mt-1 font-mono text-lg font-medium tabular-nums">{metric.value}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
   const widgets: Record<DashboardWidgetId, ReactNode> = {
     agenda: (
       <section className="surface instrument-panel h-full p-5">
@@ -202,67 +392,62 @@ export function DashboardPage() {
             Ver agenda <ArrowRight size={14} />
           </Link>
         </header>
-        <div aria-label={`Línea de tiempo de hoy. Ahora son las ${currentTime}.`} className="relative mb-4 h-9">
-          <div className="absolute inset-x-0 top-4 h-px bg-[var(--border-strong)]" />
-          {[0, 6, 12, 18, 24].map((hour) => (
-            <span key={hour} className="absolute top-0 h-9 border-l border-[var(--border)]" style={{ left: `${hour / 24 * 100}%` }}>
-              <span className="ml-1 text-[9px] text-[var(--text-dim)]">{String(hour).padStart(2, '0')}</span>
-            </span>
-          ))}
-          {todayTasks.filter((task) => task.dueTime).map((task) => {
-            const [taskHour = '0', taskMinute = '0'] = (task.dueTime ?? '').split(':');
-            const position = (Number(taskHour) * 60 + Number(taskMinute)) / 1440 * 100;
-            return (
-              <span
-                key={task.id}
-                title={`${task.dueTime} · ${task.title}`}
-                aria-label={`${task.dueTime} ${task.title}`}
-                className={`agenda-event-dot agenda-event-dot--${task.priority} ${task.status === 'completed' ? 'is-completed' : ''} absolute top-[13px] z-[1] h-2 w-2 -translate-x-1/2 rounded-full border border-[var(--bg)]`}
-                style={{ left: `${position}%` }}
-              />
-            );
-          })}
-          <span
-            aria-hidden="true"
-            className="agenda-now absolute top-2 z-[2] h-5 border-l border-[var(--accent)] after:absolute after:-left-[3px] after:top-0 after:h-1.5 after:w-1.5 after:rounded-full after:bg-[var(--accent)]"
-            style={{ left: `${nowPosition}%` }}
-          />
-        </div>
-        {todayTasks.length === 0 ? (
-          <div className="grid min-h-40 place-items-center">
-            <EmptyState icon={CalendarClock} title="Sin tareas programadas" description="Cuando añadas tareas para hoy, aparecerán aquí." />
+        {(calendarEventsLoading || workspaceSyncState === 'loading') && (
+          <p role="status" className="mb-3 flex items-center gap-2 text-sm text-[var(--text-dim)]">
+            <LoaderCircle size={14} className="animate-spin" />
+            Cargando agenda de hoy…
+          </p>
+        )}
+        {calendarEventsError && <p role="alert" className="mb-3 text-sm text-[var(--warn)]">{calendarEventsError}</p>}
+        {workspaceSyncState === 'error' && (
+          <p role="status" className="mb-3 text-sm text-[var(--warn)]">
+            No se pudieron actualizar las tareas. Se muestran los datos locales disponibles.
+          </p>
+        )}
+        {agendaItems.length === 0 && (calendarEventsLoading || workspaceSyncState === 'loading') ? (
+          <div className="min-h-36" aria-hidden="true" />
+        ) : agendaItems.length === 0 ? (
+          <div className="dashboard-widget__empty agenda-empty-state">
+            <EmptyState
+              icon={CalendarClock}
+              title={calendarEventsError ? 'Sin tareas locales' : 'Agenda despejada'}
+              description={calendarEventsError
+                ? 'No hay tareas para hoy y no se pudieron consultar los eventos del calendario.'
+                : 'No hay tareas ni eventos programados para hoy.'}
+            />
           </div>
         ) : (
           <>
-            <ul className="max-h-64 min-h-0 divide-y divide-[var(--border)] overflow-y-auto">
-              {todayTasks.map((task) => {
-                const project = projectFor(task.projectId);
-                return (
-                  <li key={task.id} className="flex items-center gap-3 py-3">
-                    <div className="w-14 shrink-0 text-right font-mono text-xs tabular-nums text-[var(--text-dim)]">
-                      {task.dueTime ?? '— —'}
-                    </div>
-                    <span className={`agenda-event-dot agenda-event-dot--${task.priority} h-2 w-2 shrink-0 rounded-full ${task.status === 'completed' ? 'is-completed' : ''}`} />
-                    <div className={`min-w-0 flex-1 ${task.status === 'completed' ? 'opacity-60' : ''}`}>
-                      <p className="truncate text-sm font-medium">
-                        {task.title}
-                      </p>
-                      <p className="mt-0.5 truncate text-xs text-[var(--text-dim)]">{project?.name ?? 'Sin proyecto'}</p>
-                    </div>
-                    {task.dueEndTime && <span className="hidden text-xs text-[var(--text-dim)] sm:inline">hasta {task.dueEndTime}</span>}
+            <ol aria-label={`Agenda vertical de hoy. Ahora son las ${currentTime}.`} className="agenda-timeline max-h-80 overflow-y-auto">
+              {agendaItems.map((item) => (
+                <li key={item.id} className={`agenda-timeline__item ${item.active ? 'is-active' : ''} ${item.warning ? 'is-warning' : ''} ${item.completed ? 'is-completed' : ''}`}>
+                  <time className="agenda-timeline__time">{item.time}</time>
+                  <span
+                    className={`agenda-timeline__dot ${item.active ? 'is-active' : ''} ${item.warning ? 'is-warning' : ''} ${item.completed ? 'is-completed' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium">{item.title}</p>
+                    <p className="mt-0.5 truncate text-xs text-[var(--text-dim)]">
+                      {item.warning && <span className="agenda-timeline__warning">Aviso · </span>}
+                      {item.active ? 'En curso · ' : item.completed ? 'Completada · ' : ''}
+                      {item.detail}
+                    </p>
+                  </div>
+                  {item.kind === 'task' && (
                     <button
                       type="button"
-                      onClick={() => observeMutation(taskService.toggleComplete(task.id))}
-                      aria-label={task.status === 'completed' ? `Reabrir ${task.title}` : `Completar ${task.title}`}
-                      aria-pressed={task.status === 'completed'}
+                      onClick={() => observeMutation(taskService.toggleComplete(item.task.id))}
+                      aria-label={item.completed ? `Reabrir ${item.title}` : `Completar ${item.title}`}
+                      aria-pressed={item.completed}
                       className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[var(--text-dim)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                     >
-                      {task.status === 'completed' ? <Check size={16} /> : <Circle size={16} />}
+                      {item.completed ? <Check size={16} /> : <Circle size={16} />}
                     </button>
-                  </li>
-                );
-              })}
-            </ul>
+                  )}
+                </li>
+              ))}
+            </ol>
             <p className="mt-3 flex items-center gap-2 border-t border-[var(--border)] pt-3 text-xs text-[var(--text-dim)]">
               <Clock3 size={13} />
               {completedCount} de {todayTasks.length} tareas completadas
@@ -272,7 +457,7 @@ export function DashboardPage() {
       </section>
     ),
     habits: <HabitsToday />,
-    pepper: <AssistantChat embedded />,
+    pepper: <PepperReactor />,
     priorities: (
       <section className="card h-full p-5">
         <header className="mb-3 flex items-center justify-between">
@@ -280,7 +465,7 @@ export function DashboardPage() {
           <Flag size={16} className="text-[var(--accent)]" />
         </header>
         {priorities.length === 0 ? (
-          <p className="text-sm text-[var(--text-dim)]">No hay tareas urgentes o de prioridad alta.</p>
+          <p className="dashboard-widget__empty text-sm text-[var(--text-dim)]">No hay tareas urgentes o de prioridad alta.</p>
         ) : (
           <ul className="space-y-2">
             {priorities.slice(0, 4).map((task) => (
@@ -317,7 +502,7 @@ export function DashboardPage() {
           </Link>
         </header>
         {activeProjects.length === 0 ? (
-          <p className="text-sm text-[var(--text-dim)]">Aún no hay proyectos activos.</p>
+          <p className="dashboard-widget__empty text-sm text-[var(--text-dim)]">Aún no hay proyectos activos.</p>
         ) : (
           <ul className="space-y-3">
             {activeProjects.slice(0, 4).map((project) => {
@@ -368,8 +553,8 @@ export function DashboardPage() {
   };
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
+    <div className="dashboard-page">
+      <header data-dashboard-row="heading" className="dashboard-heading">
         <div className="min-w-0">
           <p className="telemetry">Centro de mando · {timezone}</p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">
@@ -407,20 +592,20 @@ export function DashboardPage() {
         </div>
       </header>
 
-      <section aria-label="Resumen de hoy" className="grid grid-cols-3 gap-2 sm:gap-3">
-        <div className="metric-card card p-3 sm:p-4">
+      <section data-dashboard-row="metrics" aria-label="Resumen de hoy" className="dashboard-metrics">
+        <div data-dashboard-card className="metric-card card">
           <p className="telemetry">Hoy</p>
           <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{todayTasks.length}</p>
           <p className="text-xs text-[var(--text-dim)]">programadas</p>
         </div>
-        <div className={`metric-card card p-3 sm:p-4 ${overdueCount > 0 ? 'metric-card--overdue' : ''}`}>
+        <div data-dashboard-card className={`metric-card card ${overdueCount > 0 ? 'metric-card--overdue' : ''}`}>
           <p className="telemetry">Vencidas</p>
           <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{overdueCount}</p>
           <Link to="/tareas" className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline">
             Revisar <ArrowRight size={13} />
           </Link>
         </div>
-        <div className="metric-card card p-3 sm:p-4">
+        <div data-dashboard-card className="metric-card card">
           <p className="telemetry">Pendientes</p>
           <p className="mt-1 text-xl font-semibold tabular-nums sm:text-2xl">{openTasks.length}</p>
           <Link to="/tareas" className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-[var(--text-dim)] hover:text-[var(--accent)]">
@@ -429,7 +614,7 @@ export function DashboardPage() {
         </div>
       </section>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div data-dashboard-row="layout" data-dashboard-layout-actions className="dashboard-layout-actions">
         {customizing ? (
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -442,15 +627,19 @@ export function DashboardPage() {
             </button>
             <button
               type="button"
-              onClick={() => updateDashboardLayout(() => ({
-                ...DEFAULT_LAYOUT,
-                order: [...DEFAULT_LAYOUT.order],
-                sizes: { ...DEFAULT_LAYOUT.sizes },
-              }))}
+              onClick={() => {
+                if (window.confirm('¿Restablecer la disposición por defecto?')) {
+                  updateDashboardLayout(() => ({
+                    ...DEFAULT_LAYOUT,
+                    order: [...DEFAULT_LAYOUT.order],
+                    sizes: { ...DEFAULT_LAYOUT.sizes },
+                  }));
+                }
+              }}
               className="btn-ghost"
             >
               <RotateCcw size={14} />
-              Restablecer panel
+              Restablecer disposición
             </button>
           </div>
         ) : <span />}
@@ -458,20 +647,22 @@ export function DashboardPage() {
           {layoutLoading ? 'Cargando personalización…' : layoutSaveState === 'saving' ? 'Guardando cambios…' : layoutSaveState === 'saved' ? 'Cambios guardados en tu cuenta' : ''}
         </span>
       </div>
-      {layoutError && <p role="alert" className="text-sm text-[var(--err)]">{layoutError}</p>}
+      {layoutError && <p data-dashboard-row="layout-error" role="alert" className="text-sm text-[var(--err)]">{layoutError}</p>}
 
-      <div className={`dashboard-grid grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(290px,0.85fr)] ${layout.iosStyle ? 'dashboard-grid--ios' : ''}`}>
+      <div className={`dashboard-grid ${layout.iosStyle ? 'dashboard-grid--ios' : ''}`}>
         {layout.order.map((widgetId, index) => (
           <div
             key={widgetId}
             data-widget-id={widgetId}
+            data-widget-size={layout.sizes[widgetId]}
+            data-dashboard-row={['agenda', 'pepper', 'habits'].includes(widgetId) ? 'primary' : ['tasks', 'projects', 'priorities'].includes(widgetId) ? 'secondary' : 'weekly'}
             onDragOver={(event) => {
               event.preventDefault();
               event.dataTransfer.dropEffect = 'move';
             }}
             onDrop={(event) => handleWidgetDrop(event, widgetId)}
             onDragEnd={() => setDraggingWidget(null)}
-            className={`dashboard-widget min-w-0 ${layout.sizes[widgetId] === 'wide' ? 'lg:col-span-2' : ''} ${draggingWidget === widgetId ? 'dashboard-widget--dragging' : ''}`}
+            className={`dashboard-widget ${draggingWidget === widgetId ? 'dashboard-widget--dragging' : ''}`}
           >
             {customizing && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5">
@@ -531,6 +722,7 @@ export function DashboardPage() {
           </div>
         ))}
       </div>
+      <PulseWidget />
     </div>
   );
 }

@@ -20,7 +20,7 @@ export function Modal({ title, onClose, children, footer, closeDisabled = false,
       onClose={onClose}
       closeDisabled={closeDisabled}
       backdropClassName={sidePanel
-        ? 'fixed inset-0 z-50 flex justify-end overflow-y-auto bg-black/55'
+        ? 'fixed inset-0 z-50 flex justify-end overflow-y-auto bg-[var(--overlay)]'
         : undefined}
       panelClassName={sidePanel
         ? 'surface-elevated flex h-full max-h-[100dvh] w-full max-w-xl flex-col overflow-hidden rounded-none sm:rounded-l-2xl'

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import { MoreHorizontal, type LucideIcon } from 'lucide-react';
 
 type MoreMenuItem = { to: string; label: string; icon: LucideIcon };
@@ -12,6 +12,8 @@ export function MoreMenu({ items, mobile = false }: { items: MoreMenuItem[]; mob
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const { pathname } = useLocation();
+  const itemActive = items.some(({ to }) => pathname === to || pathname.startsWith(`${to}/`));
   const menuHeight = items.length * 44 + 16;
 
   function updatePosition() {
@@ -77,11 +79,11 @@ export function MoreMenu({ items, mobile = false }: { items: MoreMenuItem[]; mob
         title="Más opciones"
         onClick={toggle}
         className={mobile
-          ? `flex min-w-0 min-h-12 flex-col items-center justify-center gap-1 px-0 text-center text-[10px] font-medium leading-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${open ? 'text-[var(--accent)]' : 'text-[var(--text-dim)]'}`
-          : `inline-flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${open ? 'bg-[var(--accent-dim)] text-[var(--accent)]' : 'text-[var(--text-dim)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'}`}
+          ? `mobile-nav__item ${open || itemActive ? 'is-active' : ''}`
+          : `app-nav__more ${open || itemActive ? 'is-active' : ''}`}
       >
         <MoreHorizontal size={mobile ? 20 : 14} />
-        <span className={mobile ? '' : 'hidden 2xl:inline'}>Más</span>
+        <span className={mobile ? '' : 'app-nav__more-label'}>Más</span>
       </button>
       {open && createPortal(
         <div
@@ -97,11 +99,10 @@ export function MoreMenu({ items, mobile = false }: { items: MoreMenuItem[]; mob
               key={to}
               to={to}
               role="menuitem"
+              title={label}
               onClick={() => setOpen(false)}
               className={({ isActive }) =>
-                `flex min-h-11 items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition ${
-                  isActive ? 'bg-[var(--accent-dim)] text-[var(--accent)]' : 'text-[var(--text-dim)] hover:bg-[var(--surface-hover)]'
-                }`
+                `more-menu__item ${isActive ? 'is-active' : ''}`
               }
             >
               <Icon size={16} />
