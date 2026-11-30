@@ -7,7 +7,7 @@ services:
     environment:
       # Keep the existing database identity; renaming it requires a data migration.
       POSTGRES_USER: momentum
-      POSTGRES_PASSWORD: momentum
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: momentum
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -20,10 +20,13 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$${REDIS_PASSWORD}\""]
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -56,8 +59,8 @@ services:
       HOST: 0.0.0.0
       PORT: 3000
       LOG_LEVEL: info
-      DATABASE_URL: postgresql://momentum:momentum@postgres:5432/momentum
-      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgresql://momentum:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/momentum
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env}
       CORS_ORIGIN: http://localhost:5173,http://127.0.0.1:5173
@@ -101,8 +104,8 @@ services:
       HOST: 0.0.0.0
       PORT: 3000
       LOG_LEVEL: info
-      DATABASE_URL: postgresql://momentum:momentum@postgres:5432/momentum
-      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgresql://momentum:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/momentum
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env}
       LLM_PROVIDER: ollama

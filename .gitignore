@@ -3,6 +3,9 @@ dist/
 .vscode/
 .env*
 !.env.example
+node_modules/
 *.log
 coverage/
 orion-frontend/test-results/
+orion-backend/src.zip
+orion-backend/src/modules/finance.zip

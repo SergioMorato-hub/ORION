@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./orion-frontend/public/favicon.svg" alt="" width="76">
+
 # ✦ ORION
 
 **Tu observatorio personal de información, con Pepper como asistente central.**
@@ -7,6 +9,9 @@
 Un sistema personal, privado y de código abierto que une tareas, hábitos, proyectos, objetivos, calendario, recordatorios y finanzas en un solo lugar, y que te permite manejarlos hablando en lenguaje natural, desde la web o desde Telegram.
 
 *Tu IA se ejecuta en tu propia máquina. Tus datos no salen de ella.*
+
+[![Licencia MIT](https://img.shields.io/github/license/SergioMorato-hub/ORION?style=flat-square)](./LICENSE)
+[![Estado: en desarrollo](https://img.shields.io/badge/estado-en%20desarrollo-607d9b?style=flat-square)](#-hoja-de-ruta)
 
 [Qué es](#-qué-es-orion) · [Características](#-características) · [Arquitectura](#-arquitectura) · [Instalación](#-instalación) · [Configuración](#-configuración) · [Uso](#-uso) · [Desarrollo](#-desarrollo) · [Seguridad](#-seguridad-y-privacidad) · [Contribuir](#-contribuir) · [Licencia](#-licencia)
 
@@ -208,8 +213,8 @@ Cada petición atraviesa etapas separadas a propósito, en lugar de depender de 
 ### 1. Clonar el repositorio
 
 ```bash
-git clone https://github.com/<tu-usuario>/<tu-repositorio>.git
-cd <tu-repositorio>
+git clone https://github.com/SergioMorato-hub/ORION.git
+cd ORION
 ```
 
 ### 2. Crear los archivos de entorno
@@ -223,7 +228,12 @@ Edita ambos archivos con tus valores (consulta [Configuración](#-configuración
 En `orion-backend/.env`, genera dos claves aleatorias distintas para
 `JWT_ACCESS_SECRET` y `JWT_REFRESH_SECRET` (por ejemplo, ejecuta dos veces
 `node -e "console.log(require('node:crypto').randomBytes(48).toString('base64'))"`).
-Compose no arranca si faltan esas claves o si se dejaron los valores de ejemplo.
+Genera también dos contraseñas URL-safe diferentes para `POSTGRES_PASSWORD` y
+`REDIS_PASSWORD` ejecutando dos veces
+`node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
+Si ya existe el volumen PostgreSQL, `POSTGRES_PASSWORD` debe coincidir con la
+contraseña actual del usuario de la base de datos. Compose no arranca si faltan
+los secretos obligatorios.
 
 ### 3. Levantar la infraestructura
 

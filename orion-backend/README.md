@@ -18,7 +18,13 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 # Genera dos claves independientes con:
 node -e "console.log(require('node:crypto').randomBytes(48).toString('base64'))"
 # Pega cada resultado en JWT_ACCESS_SECRET y JWT_REFRESH_SECRET de .env.
-# Configura también LAN_BIND_IP y, si usarás Telegram, TELEGRAM_BOT_TOKEN.
+# Genera dos valores URL-safe distintos con:
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+# Configúralos como POSTGRES_PASSWORD y REDIS_PASSWORD en .env.
+# En un volumen PostgreSQL existente, POSTGRES_PASSWORD debe coincidir con
+# la contraseña actual del usuario momentum; cambiarla requiere actualizar el rol.
+# Configura también DATABASE_URL y REDIS_URL para desarrollo local, LAN_BIND_IP
+# y, si usarás Telegram, TELEGRAM_BOT_TOKEN.
 docker volume create momentum-backend_postgres_data
 docker volume create momentum-backend_redis_data
 docker volume create momentum-backend_ollama_models
@@ -126,7 +132,10 @@ acceso desde otros dispositivos de la red doméstica. Sustituye el ejemplo de
 `.env` por la dirección privada real del servidor; los clientes de la LAN
 abren `http://<LAN_BIND_IP>:5173`. Nginx reenvía `/api`, `/health`, `/ready` y
 `/docs` a la API interna. PostgreSQL, Redis y Ollama solo son accesibles en la
-red de Docker y no publican puertos al host.
+red de Docker y no publican puertos al host. Redis requiere contraseña también
+dentro de esa red. Para ejecutar la API desde el host, configura `REDIS_URL` como
+`redis://:<REDIS_PASSWORD>@localhost:6379` y `DATABASE_URL` con la contraseña
+PostgreSQL actual y host `localhost`.
 
 En PowerShell puedes consultar las direcciones privadas disponibles con
 `Get-NetIPAddress -AddressFamily IPv4`. No uses direcciones `127.x.x.x` ni
@@ -201,6 +210,7 @@ Telegram requiere conexión a Internet; la descarga
 inicial de las imágenes y del modelo también requiere Internet. Ollama no
 publica su puerto al host.
 
-Compose exige que `JWT_ACCESS_SECRET` y `JWT_REFRESH_SECRET` estén definidas en
-`.env`; no hay claves predeterminadas. Usa valores aleatorios distintos de al
-menos 32 caracteres y no compartas ni publiques el archivo `.env`.
+Compose exige que `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `POSTGRES_PASSWORD`
+y `REDIS_PASSWORD` estén definidas en `.env`; no hay valores predeterminados.
+Usa valores aleatorios, distintos y URL-safe para las contraseñas y no compartas
+ni publiques el archivo `.env`.
